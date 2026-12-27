@@ -16,6 +16,11 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
 GAME_EXE="${WINMAC_GAME_EXE:-$HOME/Games/GTAVI/game_scarlett_master.exe}"
 
+# Override WinMac v0.1.19's hardcoded /opt/homebrew llvm-ar path on llvm-mingw setups
+if [ ! -x /opt/homebrew/opt/llvm/bin/llvm-ar ] && [ -x "$HOME/Dev/llvm-mingw/bin/llvm-ar" ]; then
+  export AR_x86_64_pc_windows_gnullvm="${AR_x86_64_pc_windows_gnullvm:-$HOME/Dev/llvm-mingw/bin/llvm-ar}"
+fi
+
 # Default tuned profile (override via env or CLI flags)
 export WINMAC_SET="${WINMAC_SET:-16gb}"
 export WINMAC_CONSOLE="${WINMAC_CONSOLE:-series-s}"
