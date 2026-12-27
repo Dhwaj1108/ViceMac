@@ -13,9 +13,9 @@
 
 ## M5 Optimization Fork (Dhwaj1108/WinMac)
 
-This fork tracks upstream WinMac **`v0.1.18+`** (`1e07684`, including `#596` HDR brightness fix, `#643` lamp-grid speedup, `#597` wire-overlay fix, and `#533` phone camera fix) with ready-to-use **16 GB Apple Silicon (M5) balanced 30 FPS presets**, trackpad-friendly controls, and a surgical skin-corruption fix. When unset, default WinMac behaviour is unchanged.
+This fork tracks upstream WinMac **`v0.1.19`** (`6474f79` — including `feat/perf-as-played` `-1.2 to -1.6 ms` FG settle speedup, `feat/hdr-controls` live F10 HDR10 ↔ SDR toggle + dark-area lift, `WINMAC_HALVES_LOCAL_FOR=known`, `WINMAC_WIND_STEPS=4`, `WINMAC_MTL4_PRESENT_WHEN_DONE=1`, `WINMAC_AUDIO_PATIENCE_MS=1000`, and `WINMAC_FSR4_PREPARE=1`) with ready-to-use **16 GB Apple Silicon (M5) presets**, trackpad-friendly controls, and a surgical skin-corruption fix. When unset, default WinMac behaviour is unchanged.
 
-### Quick Start — 16 GB M5 Balanced 30 FPS Preset
+### Quick Start — 16 GB M5 Preset
 
 Copy the example configs into your WinMac Saves directory and run the included launcher:
 
@@ -23,15 +23,24 @@ Copy the example configs into your WinMac Saves directory and run the included l
 mkdir -p ~/Library/Application\ Support/WinMac/Saves/7952987A
 cp presets/16gb-m5/controls.example.ini ~/Library/Application\ Support/WinMac/Saves/controls.ini
 cp presets/16gb-m5/settings.example.ini ~/Library/Application\ Support/WinMac/Saves/7952987A/settings.ini
-./presets/16gb-m5/launch-16gb.sh        # add --hdr for #596-fixed HDR10, or --mods for ViceHook/Kerosene
+./presets/16gb-m5/launch-16gb.sh        # add --hdr for live HDR10, --mods for ViceHook/Kerosene, or --compress to test M5 lossless texture compression
 ```
 
+### Measured Benchmarks (16 GB MacBook Pro M5, pre-`v0.1.19` baseline)
+
+| Session | Mode | Median FPS | Avg / Peak FPS | Notes |
+|---|---|---|---|---|
+| `gtavi-20261226-102139.log` | Native (No FG) | `30.0` | `28.8` / `30.2` | `gpu_ms med=25.5`, `>=25 FPS: 92%`, `0` skin rebuilds |
+| `gtavi-20261226-142123.log` | Native (No FG) | `27.0` | `26.3` / `30.2` | Vice City Beach + NINE1NINE club interior |
+| `gtavi-20261227-131746.log` | **MetalFX 4 FG** | **`48.5 FG`** (`24.2` rendered) | peak **`60.3 FG`** (`30.1` rendered) | `~12.0–12.9 GB` RAM, `0` skin rebuilds |
+
 What this preset includes:
-- **16 GB Unified Memory tuned for 30 FPS:** `1920x1080` output @ `50%` internal (`960x544`) via **FSR 4.1.2 Lite-RG** (MetalFX temporal fallback), Retina `linear` present (`~0.29 ms`), `WINMAC_CROWD_DENSITY=0.60`, `WINMAC_TRAFFIC_DENSITY=0.60`, `WINMAC_DRAW_SCALE=0.50`, `WINMAC_KEPT_MIPS_MB=384`, `WINMAC_METAL_BUDGET_GB=6.8`, `WINMAC_METAL_GOVERNOR_GB=11.5`, `WINMAC_DSTORAGE_MEMCACHE_MB=192`, `WINMAC_SUBRENDER_WORKERS=5`, `WINMAC_METAL_THREAD_PRIORITY=1`.
-- **Clean SDR default (fixed HDR optional):** `WINMAC_HDR=0` by default to prevent blown-out skies/clouds on displays with low EDR headroom; pass `--hdr` to opt into upstream `#596`-fixed HDR10.
+- **16 GB Unified Memory tuned for 30 FPS / 48–60 FG FPS:** `1920x1080` output @ `50%` internal (`960x544`) via **FSR 4.1.2 Lite-RG** (MetalFX temporal fallback), Retina `linear` present, `WINMAC_CROWD_DENSITY=0.60`, `WINMAC_TRAFFIC_DENSITY=0.60`, `WINMAC_DRAW_SCALE=0.50`, `WINMAC_KEPT_MIPS_MB=384`, `WINMAC_METAL_BUDGET_GB=6.8`, `WINMAC_METAL_GOVERNOR_GB=11.5`, `WINMAC_DSTORAGE_MEMCACHE_MB=192`, `WINMAC_SUBRENDER_WORKERS=5`, `WINMAC_METAL_THREAD_PRIORITY=1`.
+- **`v0.1.19` M5 speed & stability switches enabled:** `WINMAC_HALVES_LOCAL_FOR=known` (`3.4 -> 2.0 ms` on 27 safe wave64 shaders), `WINMAC_WIND_STEPS=4` (`1.2 -> 0.4 ms`), `WINMAC_METALFX_FG_SETTLE=1` (`~1.1–1.6 ms` faster generated frames), `WINMAC_METALFX_FG_FLOW_DIV=4` (`~0.3 ms` faster optical flow), `WINMAC_MTL4_PRESENT_WHEN_DONE=1` (prevents 4 s Metal 4 stalls), `WINMAC_AUDIO_PATIENCE_MS=1000` (reduces load-time crackle), and `WINMAC_FSR4_PREPARE=1` (`21.8 -> 0.8 ms` first-frame encode). Opt into `--compress` (`WINMAC_METAL_VIEW_USAGE=3`) to test experimental M5 lossless compression on shader-written textures.
+- **Clean SDR default (live HDR optional):** `WINMAC_HDR=0` by default to prevent blown-out skies/clouds on displays with low EDR headroom; pass `--hdr` or toggle live in **F10 → HDR** (`v0.1.19`).
 - **Skin-corruption fix with fast texture uploads:** Keeps `WINMAC_METAL_TEX_MIP_DROP=1` for giant `2048`/`4096` world textures while protecting `<=1024` BC3 (`DXGI 76/77/78`) character skin/tattoo atlases from mip-drop noise in `crates/winmac-gpu/src/metal/texture.rs`.
-- **Trackpad-friendly & flight controls:** `WINMAC_AIM_TOGGLE=1`, `Z` (`LT`) / `T` (`RT`) alongside mouse clicks for simultaneous-hold activities on Apple Force Touch trackpads, `WINMAC_FLIGHT_MOUSE=0` (ignores stray trackpad clicks while flying), and Arrow-key arcade flight (`UP` climbs, `DOWN` dives).
-- **Measured on MacBook Pro M5 (16 GB RAM):** Locked **~29.6–30.5 FPS** flying over Vice City (`~11.6–11.8 GB` RAM, `gpu_ms med=27.2 ms`, `0` skin rebuilds, water intact).
+- **Trackpad-friendly & flight controls:** `WINMAC_AIM_TOGGLE=1`, `Z` (`LT`) / `T` (`RT`) alongside mouse clicks for simultaneous-hold activities on Apple Force Touch trackpads, `WINMAC_FLIGHT_MOUSE=0`, and Arrow-key arcade flight (`UP` climbs, `DOWN` dives).
+- **Planned follow-up ports (research notes from `Silica01/Silica`):** `2 MB` arena step / `64 MB` small heaps (~`0.7 GB` less driving RAM on 16 GB), `ATOMIC_LOCKS=rest` (`RG32Uint` native texture atomics for crowd hair), and `FAST_DIE` GPU thermal-throttle logging.
 
 ### Additional Fork Variables
 

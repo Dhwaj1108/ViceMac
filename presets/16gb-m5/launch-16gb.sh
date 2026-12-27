@@ -114,6 +114,16 @@ export WINMAC_METAL_INIT_PROBE_RAYS="${WINMAC_METAL_INIT_PROBE_RAYS:-1}"
 export WINMAC_XINPUT_ASYNC="${WINMAC_XINPUT_ASYNC:-1}"
 export WINMAC_DISPATCH_CLAMPS="${WINMAC_DISPATCH_CLAMPS:-1}"
 
+# WinMac v0.1.19 measured M5 (Apple family 10) optimizations (~3-4 ms/frame savings on FG, fewer freezes & crackles)
+export WINMAC_HALVES_LOCAL_FOR="${WINMAC_HALVES_LOCAL_FOR:-known}"
+export WINMAC_WIND_STEPS="${WINMAC_WIND_STEPS:-4}"
+export WINMAC_METALFX_FG_SETTLE="${WINMAC_METALFX_FG_SETTLE:-1}"
+export WINMAC_METALFX_FG_FLOW_DIV="${WINMAC_METALFX_FG_FLOW_DIV:-4}"
+export WINMAC_MTL4_PRESENT_WHEN_DONE="${WINMAC_MTL4_PRESENT_WHEN_DONE:-1}"
+export WINMAC_AUDIO_PATIENCE_MS="${WINMAC_AUDIO_PATIENCE_MS:-1000}"
+export WINMAC_FSR4_PREPARE="${WINMAC_FSR4_PREPARE:-1}"
+if [ -n "${WINMAC_METAL_VIEW_USAGE:-}" ]; then export WINMAC_METAL_VIEW_USAGE; fi
+
 # Controls
 export WINMAC_AIM_TOGGLE="${WINMAC_AIM_TOGGLE:-1}"
 export WINMAC_FLIGHT_MOUSE="${WINMAC_FLIGHT_MOUSE:-0}"
@@ -127,6 +137,7 @@ while [ $# -gt 0 ]; do
     --no-fsr4) export WINMAC_FSR4=0; shift ;;
     --visual) export WINMAC_GRAPHICS_PRESET=visual; shift ;;
     --low-preset) export WINMAC_GRAPHICS_PRESET=low; shift ;;
+    --compress) export WINMAC_METAL_VIEW_USAGE=3; shift ;;
     --crowd) export WINMAC_CROWD_DENSITY="$2"; shift 2 ;;
     --traffic) export WINMAC_TRAFFIC_DENSITY="$2"; shift 2 ;;
     --mods) export WINEDLLOVERRIDES="xinput1_4=n,b"; shift ;;
