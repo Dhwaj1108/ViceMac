@@ -878,6 +878,11 @@ impl MetalHeap {
                 tracing::warn!(count, "metal: no page table for a view heap: its title memory reads read 0");
             }
         }
+        if !sampler {
+            for (at, bytes) in heap.slot_tables() {
+                crate::pinned::pin(at, bytes);
+            }
+        }
         let heap = Arc::new(heap);
         LIVE.lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -2703,9 +2708,27 @@ pub(crate) fn take_late(stream: &mut crate::metal::Stream) -> Option<crate::meta
     Some(staging)
 }
 
+impl MetalHeap {
+    /// Hot per-slot tables touched by every descriptor write (`crate::pinned`).
+    fn slot_tables(&self) -> [(usize, usize); 4] {
+        let of = |t: &[AtomicU64]| (t.as_ptr() as usize, std::mem::size_of_val(t));
+        [
+            of(&self.keys),
+            of(&self.slot_wraps),
+            of(&self.slot_nulls),
+            (self.slot_shadows.as_ptr() as usize, std::mem::size_of_val(&*self.slot_shadows)),
+        ]
+    }
+}
+
 impl Drop for MetalHeap {
     fn drop(&mut self) {
         let self_addr = self as *const MetalHeap as usize;
+        if !self.sampler {
+            for (at, bytes) in self.slot_tables() {
+                crate::pinned::unpin(at, bytes);
+            }
+        }
         forget_missed_heap(self_addr);
         forget_late(self_addr);
         for slot in self.slot_shadows.iter() {

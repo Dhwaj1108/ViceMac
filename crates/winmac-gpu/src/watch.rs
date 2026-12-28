@@ -42,6 +42,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
+pub(crate) mod quiet;
 mod striped;
 
 /// `WINMAC_WATCH_STRIPES=1` (off unless set): a

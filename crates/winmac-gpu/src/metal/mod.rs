@@ -1527,6 +1527,8 @@ impl Metal {
             }
             // mac: loads of targets the title threw away (`WINMAC_METAL_DISCARD_LOADS`; nothing without it).
             crate::list::discard::log(frames);
+            crate::watch::quiet::init();
+            crate::watch::quiet::log(frames);
             if memory::lazy_residency() {
                 let [steps, used, used_bytes, bytes] = memory::lazy_counts();
                 tracing::info!(

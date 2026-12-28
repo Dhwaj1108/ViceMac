@@ -14,6 +14,7 @@
 #if WINMAC_HAVE_MTL4FX
 
 #include "fg-on-step-show.h"
+#include "fg-own.h"
 
 #ifndef GT_MFX_TEMPORAL
 #define GT_MFX_TEMPORAL 0x4F7000ull
@@ -964,7 +965,10 @@ static BOOL present_mtl4_body_impl(
             NSUInteger in_w = snap_w, in_h = snap_h;
             NSUInteger out_w = src.width, out_h = src.height;
             BOOL mfx_split = split && !layered; // the settle step puts this HUD on top
-            id<MTL4FXFrameInterpolator> fg4 = (id<MTL4FXFrameInterpolator>)mtl4_get_frame_interpolator(
+            // WINMAC_METALFX_FG_ALONE=1 with WINMAC_METALFX_FG_OWN=1: skip creating MetalFX's
+            // ~52 MiB interpolator while our custom fg-own.h pipeline works (falls back if it fails).
+            BOOL fg_own_alone = fo_alone() && !split;
+            id<MTL4FXFrameInterpolator> fg4 = fg_own_alone ? nil : (id<MTL4FXFrameInterpolator>)mtl4_get_frame_interpolator(
                 src.pixelFormat, MTLPixelFormatR32Float, fg_motion_snap.pixelFormat,
                 mfx_split ? src.pixelFormat : MTLPixelFormatInvalid, src.pixelFormat,
                 in_w, in_h, out_w, out_h);
@@ -991,11 +995,12 @@ static BOOL present_mtl4_body_impl(
                     MTLPixelFormatInvalid, src.pixelFormat, in_w, in_h, out_w, out_h);
                 if (fg4) fg_ui_color_extra_usage |= fg4.colorTextureUsage;
             }
-            if (fg4
-                && (fg_depth_r32f.usage & fg4.depthTextureUsage) == fg4.depthTextureUsage
-                && (fg_motion_snap.usage & fg4.motionTextureUsage) == fg4.motionTextureUsage) {
-                MTLTextureUsage col_u = MTLTextureUsageShaderRead | fg4.colorTextureUsage;
-                MTLTextureUsage out_u = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | fg4.outputTextureUsage;
+            if (fg_own_alone
+                || (fg4
+                    && (fg_depth_r32f.usage & fg4.depthTextureUsage) == fg4.depthTextureUsage
+                    && (fg_motion_snap.usage & fg4.motionTextureUsage) == fg4.motionTextureUsage)) {
+                MTLTextureUsage col_u = MTLTextureUsageShaderRead | (fg4 ? fg4.colorTextureUsage : (MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite));
+                MTLTextureUsage out_u = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | (fg4 ? fg4.outputTextureUsage : MTLTextureUsageShaderWrite);
                 if (layered && ((fg_curr_color.usage & col_u) != col_u || !fg_settle_now())) layered = split = NO;
                 BOOL fmt_ok = fg_project_color_format(src.pixelFormat);
                 BOOL separate = fg_project_enabled && !fg_project_failed && a->overlay && overlay_pipeline
@@ -1005,7 +1010,7 @@ static BOOL present_mtl4_body_impl(
                     && ((split && fg_project_size(in_w, in_h, out_w, out_h)
                          && fg_project_match(src, src.pixelFormat, out_w, out_h, MTLTextureUsageShaderRead))
                         || separate);
-                if (project) out_u |= MTLTextureUsageShaderWrite;
+                if (project || fo_mode()) out_u |= MTLTextureUsageShaderWrite;
                 BOOL cut = project && (fg_snap_reset || fg_snap_dt > 0.180f
                     || (fg_prev_time_ns && now_ns() - fg_prev_time_ns > 180000000ull));
                 int prev_matches = atomic_load_explicit(&fg_prev_ready, memory_order_acquire)
@@ -1144,14 +1149,34 @@ static BOOL present_mtl4_body_impl(
                                 fg_gtr[0].kind = 0; fg_gtr[0].calls = 1;
                                 fg_gtr[0].pipe = GT_MFX_FG; fg_gtr[0].pipes = 1; fg_gtr[0].last_pipe = GT_MFX_FG;
                             }
-                            BOOL projected = project && !risky && fg_project_encode_mtl4(
+                            // WINMAC_METALFX_FG_OWN (ported from Silica01/Silica): custom 10-pass
+                            // frame generator replaces MetalFX interpolator when eligible.
+                            int ours = 0;
+                            if (fo_on() && !split && fg_snap_depth_rev && fgubuf && (fguused + 64 <= MTL4_PRES_UBUF_BYTES)) {
+                                struct fo_edge_args fea = { (float)in_w, (float)in_h, mv_sx, mv_sy, 1u, 1u };
+                                memcpy((uint8_t *)fgubuf.contents + fguused, &fea, sizeof fea);
+                                mtl4_sync_before_fx(cb_fg4);
+                                ours = fo_encode(cb_fg4, mtl4_fence, fgubuf.gpuAddress + fguused, in_w, in_h,
+                                                 reset_fg || !fg_snap_depth_rev,
+                                                 fg_depth_r32f, fg_motion_snap, prev_c, cur_c, out_c, fg_retain);
+                                fguused += (sizeof fea + 15) & ~(size_t)15;
+                                if (ours) {
+                                    mtl4_need_queue_bar = 1;
+                                    mtl4_rfence_armed = 0;
+                                    mtl4_last_was_render = 0;
+                                }
+                            }
+                            BOOL projected = !ours && project && !risky && fg_project_encode_mtl4(
                                 cb_fg4, (id<MTL4ArgumentTable>)mtl4_at_pres_c, fgubuf, &fguused,
                                 cur_c, prev_c, src, out_c, fg_depth_r32f, fg_motion_snap,
                                 mv_sx, mv_sy, fov_d, fg_snap_depth_rev != 0, reset_fg, fg_retain, settle, layered);
-                            BOOL repeated = !projected && split && !mfx_split;
+                            BOOL repeated = !ours && !projected && (!fg4 || (split && !mfx_split));
                             fg_split_refused((split && !mfx_split) && !reset_fg && !risky, projected);
-                            fg_made_note(projected ? FG_MADE_HERE : repeated ? FG_MADE_REPEATED : FG_MADE_METALFX);
-                            if (repeated) {
+                            fg_made_note((ours || projected) ? FG_MADE_HERE : repeated ? FG_MADE_REPEATED : FG_MADE_METALFX);
+                            fo_took_over = ours || !fg4;
+                            if (ours) {
+                                fg_project_ready = NO;
+                            } else if (repeated) {
                                 // MetalFX cannot take the HUD apart here, or would move it with the scene: show the picture again.
                                 fg_project_ready = NO;
                                 id<MTL4ComputeCommandEncoder> again = [cb_fg4 computeCommandEncoder];
@@ -1188,7 +1213,7 @@ static BOOL present_mtl4_body_impl(
                                 fg4.farPlane = far_p;
                                 fg4.fieldOfView = fov_d;
                                 fg4.aspectRatio = (float)out_w / (float)out_h;
-                                fg4.shouldResetHistory = reset_fg || fg_was_projected;
+                                fg4.shouldResetHistory = reset_fg || fg_was_projected || fo_took_over;
                                 fg4.depthReversed = fg_snap_depth_rev ? YES : NO;
                                 mtl4_sync_before_fx(cb_fg4);
                                 fg4.fence = mtl4_fence;
@@ -1222,7 +1247,7 @@ static BOOL present_mtl4_body_impl(
                                             (unsigned long)out_w, (unsigned long)out_h);
                                 });
                             }
-                            if (projected && settle && separate && !split) {
+                            if ((ours || (projected && settle)) && separate && !split) {
                                 made_overlay = fg_overlay_encode(cb_fg4, OBJ(a->overlay), frame_id, fg_retain);
                                 if (made_overlay) real_overlay = fg_overlay_prev;
                             }
@@ -1230,12 +1255,12 @@ static BOOL present_mtl4_body_impl(
                                 [cb_fg4 writeTimestampIntoHeap:(id<MTL4CounterHeap>)fg_gth atIndex:1];
                                 fg_gtn = 1;
                             }
-                            fg_was_projected = projected || repeated; // MetalFX starts afresh after either
+                            fg_was_projected = ours || projected || repeated; // MetalFX starts afresh after any of them
                             fg_need_reset = 0;
 
 
                             [cb_fg4 endCommandBuffer];
-                            [fg_retain addObject:fg4];
+                            if (fg4) [fg_retain addObject:fg4];
                             [fg_retain addObject:cur_c];
                             [fg_retain addObject:out_c];
                             if (prev_c) [fg_retain addObject:prev_c];
@@ -1243,6 +1268,8 @@ static BOOL present_mtl4_body_impl(
 
                             u64 pace_id = before_fg ? frame_id : 0;
                             int pace_projected = projected ? 1 : 0;
+                            int pace_ours = ours ? 1 : 0;
+                            int pace_repeated = repeated ? 1 : 0;
                             dispatch_semaphore_t fgsem = mtl4_pres_sem[fg_slot];
                             struct gt_rec *fg_gtr_copy = NULL;
                             if (fg_gth && fg_gtn > 0) {
@@ -1260,7 +1287,8 @@ static BOOL present_mtl4_body_impl(
                                     mtl4_note_fault_gen("present_fg", frame_id, fg_qgen, fb.error);
                                 } else if (gpu_word && fb.GPUEndTime > fb.GPUStartTime && (fb.GPUEndTime - fb.GPUStartTime) < 60.0) {
                                     u64 cb_ns = (u64)((fb.GPUEndTime - fb.GPUStartTime) * 1e9);
-                                    if (pace_id) fprintf(stderr, "pace32 interp frame=%llu projected=%d gpu_ns=%llu\n", pace_id, pace_projected, cb_ns);
+                                    if (pace_id) fprintf(stderr, "pace32 interp frame=%llu projected=%d ours=%d gpu_ns=%llu\n", pace_id, pace_projected, pace_ours, cb_ns);
+                                    if (!pace_repeated) fo_note(pace_ours, fb.GPUEndTime - fb.GPUStartTime);
                                     atomic_fetch_add(gpu_word, cb_ns);
                                 }
                                 if (fg_gth) mtl4_gt_account_and_release(fg_gth, fg_gtr_copy, fg_gtr_copy ? fg_gtn : 0);
@@ -1273,7 +1301,7 @@ static BOOL present_mtl4_body_impl(
                             u64 fg_seq = ++fg_interp_count;
                             if (fg_seq == 1) {
                                 fprintf(stderr, "winmac_metal: %s 4 Frame Generation active (world=%lux%lu fmt=%lu, mv/depth=%lux%lu, ui_split=%d, drawable=%lux%lu)\n",
-                                        projected ? "Projected" : "MetalFX",
+                                        ours ? "Custom fg-own" : projected ? "Projected" : "MetalFX",
                                         (unsigned long)out_w, (unsigned long)out_h, (unsigned long)src.pixelFormat,
                                         (unsigned long)in_w, (unsigned long)in_h, (int)split,
                                         (unsigned long)drawable_interp.texture.width, (unsigned long)drawable_interp.texture.height);
@@ -1759,6 +1787,7 @@ static BOOL present_mtl4_body(
 
 #else
 
+static void fo_frame(u64 busy_ns) { (void)busy_ns; }
 static int mtl4_fx_enabled(void) { return 0; }
 static id mtl4_make_temporal_scaler(struct mfx_temporal_key key) { (void)key; return nil; }
 static void mtl4_fx_init(void) {}

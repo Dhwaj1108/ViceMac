@@ -308,7 +308,7 @@ impl Pool {
                 bytes = bytes.saturating_add(shard.bytes);
                 shard.bytes = 0;
                 shard.order.clear();
-                dropped.extend(shard.map.drain().map(|(_, (buf, _))| buf));
+                dropped.extend(shard.map.drain().map(|(_, (buf, ..))| buf));
             }
         }
         let entries = dropped.len();

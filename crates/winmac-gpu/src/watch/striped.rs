@@ -48,10 +48,12 @@ pub(super) fn page_stripe(page: usize) -> usize {
 
 pub(super) struct StripeLock {
     guard: Option<std::sync::MutexGuard<'static, ()>>,
+    stripe: usize,
 }
 
 impl Drop for StripeLock {
     fn drop(&mut self) {
+        STRIPE_HELD[self.stripe].store(false, Ordering::Release);
         drop(self.guard.take());
         HOLDING_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
     }
@@ -70,7 +72,35 @@ pub(super) fn page_lock(stripe: usize) -> StripeLock {
         }
     };
     HOLDING_DEPTH.with(|d| d.set(d.get() + 1));
-    StripeLock { guard: Some(guard) }
+    STRIPE_HELD[stripe].store(true, Ordering::Release);
+    StripeLock { guard: Some(guard), stripe }
+}
+
+/// Whether `PAGE_LOCKS[s]` is held: set before its holder can inspect guard tables and
+/// cleared after its last protection call. Read under `guards()` by [`nothing_to_open`].
+static STRIPE_HELD: [std::sync::atomic::AtomicBool; PAGE_STRIPES] =
+    [const { std::sync::atomic::AtomicBool::new(false) }; PAGE_STRIPES];
+
+/// Under the guard lock `g`: returns true when no block in `ranges` is guarded and no thread
+/// holds any overlapping stripe lock, so `open_ranges_by_stripe` has no work (`WINMAC_WATCH_QUIET`).
+fn nothing_to_open(g: &Guards, ranges: &[(usize, usize)]) -> bool {
+    if !super::quiet::on() {
+        return false;
+    }
+    let none = ranges.iter().all(|&(first, last)| !g.protected.any(first, last))
+        && stripe_mask_for_ranges(ranges).iter().enumerate().all(|(wi, &w)| {
+            let mut rem = w;
+            while rem != 0 {
+                let bit = rem.trailing_zeros() as usize;
+                rem &= rem - 1;
+                if STRIPE_HELD[wi * 64 + bit].load(Ordering::Acquire) {
+                    return false;
+                }
+            }
+            true
+        });
+    super::quiet::count(none);
+    none
 }
 
 /// Restores `PAGE_READWRITE` on `[first, last)` outside `GUARDS` while the
@@ -589,15 +619,18 @@ fn changed_collect_guarded(g: &mut Guards, first: usize, last: usize, save: bool
 pub(super) fn writing_striped(at: usize, len: usize) -> Writing {
     // The length is the title's (`fread`'s size times count, saturated).
     let (first, last) = (at / PAGE, at.saturating_add(len).div_ceil(PAGE));
-    {
+    let quiet = {
         let mut g = guards();
         g.busy.push((first, last));
         let _why = crate::memory_kinds::marking(crate::memory_kinds::Why::Write);
         mark_changed_with_aliases(&mut g, first, last, true);
-    }
+        nothing_to_open(&g, &[(first, last)])
+    };
     // Barrier on every stripe overlapped by `[first, last)` so any in-flight
     // `on_write` or `take` `VirtualProtect` completes before kernel I/O writes.
-    open_ranges_by_stripe(&[(first, last)], true, false);
+    if !quiet {
+        open_ranges_by_stripe(&[(first, last)], true, false);
+    }
     Writing { first, last }
 }
 
@@ -1664,15 +1697,18 @@ impl Tracked {
 
 impl Writing {
     pub(super) fn drop_striped(&mut self) {
-        {
+        let quiet = {
             let mut g = guards();
             if let Some(i) = g.busy.iter().position(|&r| r == (self.first, self.last)) {
                 g.busy.swap_remove(i);
             }
             let _why = crate::memory_kinds::marking(crate::memory_kinds::Why::Write);
             mark_changed_with_aliases(&mut g, self.first, self.last, false);
+            nothing_to_open(&g, &[(self.first, self.last)])
+        };
+        if !quiet {
+            open_ranges_by_stripe(&[(self.first, self.last)], false, false);
         }
-        open_ranges_by_stripe(&[(self.first, self.last)], false, false);
     }
 }
 

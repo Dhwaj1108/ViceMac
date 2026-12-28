@@ -218,7 +218,24 @@ pub(crate) fn lazy_sections() -> [u64; 4] {
     n
 }
 
-const LAZY_STEP: usize = 32 << 20;
+/// Size of each lazy-residency wrap step (`WINMAC_METAL_LAZY_STEP_MB`, power of two in 1..=32 MiB;
+/// default 32 MiB). Ported from Silica01/Silica `ef81c10` (GPL-3.0): 4 MiB steps keep 0.6-0.9 GiB
+/// less memory wired while driving on 16 GB Macs.
+pub(crate) fn lazy_step() -> usize {
+    static STEP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *STEP.get_or_init(|| {
+        let mb = std::env::var("WINMAC_METAL_LAZY_STEP_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&n| n >= 1)
+            .map(|n| (1usize << (usize::BITS - 1 - n.leading_zeros())).min(32))
+            .unwrap_or(32);
+        if mb != 32 {
+            tracing::info!(mb, "WINMAC_METAL_LAZY_STEP_MB: wrapping large commits in smaller lazy steps");
+        }
+        mb << 20
+    })
+}
 const LAZY_MIN: usize = 64 << 20;
 /// Steps wrapped without residency (count), those made resident since
 /// (count, bytes), and the bytes of all steps.
@@ -1761,9 +1778,10 @@ pub(crate) fn wrap(at: usize, len: usize) {
     // mac: a large commit of the title's as steps that are resident once
     // used (`lazy_residency`).
     if who == 0 && len >= LAZY_MIN && lazy_residency() {
+        let step = lazy_step();
         SPLIT.lock().unwrap_or_else(|e| e.into_inner()).insert(at, len);
-        for from in (at..at + len).step_by(LAZY_STEP) {
-            wrap_range(m, from, (at + len - from).min(LAZY_STEP), who, true);
+        for from in (at..at + len).step_by(step) {
+            wrap_range(m, from, (at + len - from).min(step), who, true);
         }
         return;
     }

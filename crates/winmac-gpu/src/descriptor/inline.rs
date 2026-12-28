@@ -241,10 +241,13 @@ fn shape_number(shape: Shape) -> Option<u32> {
     }
     let id = at as usize;
     let slab = SHAPE_SLABS[id >> SHAPE_SLAB_SHIFT].get_or_init(|| {
-        (0..SHAPE_SLAB_SIZE)
+        let b = (0..SHAPE_SLAB_SIZE)
             .map(|_| OnceLock::new())
             .collect::<Vec<_>>()
-            .into_boxed_slice()
+            .into_boxed_slice();
+        // Never freed: placed-view shape slabs stay allocated for the process lifetime.
+        crate::pinned::pin(b.as_ptr() as usize, std::mem::size_of_val(&*b));
+        b
     });
     let _ = slab[id & SHAPE_SLAB_MASK].set(shape);
     map.insert(shape, at);

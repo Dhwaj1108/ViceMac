@@ -128,6 +128,19 @@ export WINMAC_METALFX_FG_FLOW_DIV="${WINMAC_METALFX_FG_FLOW_DIV:-4}"
 export WINMAC_MTL4_PRESENT_WHEN_DONE="${WINMAC_MTL4_PRESENT_WHEN_DONE:-1}"
 export WINMAC_AUDIO_PATIENCE_MS="${WINMAC_AUDIO_PATIENCE_MS:-1000}"
 export WINMAC_FSR4_PREPARE="${WINMAC_FSR4_PREPARE:-1}"
+# WinMac v0.1.20 safe M5 / 16 GB / lower-heat switches
+export WINMAC_FULL_SUN_SHADOWS="${WINMAC_FULL_SUN_SHADOWS:-1}"
+export WINMAC_IDLE_TEXTURE_MEMORY="${WINMAC_IDLE_TEXTURE_MEMORY:-60}"
+export WINMAC_XMA_QUIET="${WINMAC_XMA_QUIET:-1}"
+export WINMAC_UPLOAD_HERE_KB="${WINMAC_UPLOAD_HERE_KB:-256}"
+export WINMAC_METAL_SHADOW_WATCH="${WINMAC_METAL_SHADOW_WATCH:-1}"
+export WINMAC_METAL_VIEW_POOL="${WINMAC_METAL_VIEW_POOL:-1}"
+# Ported Silica01/Silica wins (GPL-3.0: ef81c10, 6362997, 22bebdb)
+export WINMAC_METAL_LAZY_STEP_MB="${WINMAC_METAL_LAZY_STEP_MB:-4}"
+export WINMAC_WATCH_QUIET="${WINMAC_WATCH_QUIET:-1}"
+export WINMAC_PIN_TABLES="${WINMAC_PIN_TABLES:-1}"
+export WINMAC_METALFX_FG_OWN="${WINMAC_METALFX_FG_OWN:-1}"
+export WINMAC_METALFX_FG_ALONE="${WINMAC_METALFX_FG_ALONE:-1}"
 if [ -n "${WINMAC_METAL_VIEW_USAGE:-}" ]; then export WINMAC_METAL_VIEW_USAGE; fi
 
 # Controls
@@ -145,6 +158,10 @@ while [ $# -gt 0 ]; do
     --low-preset) export WINMAC_GRAPHICS_PRESET=low; shift ;;
     --compress) export WINMAC_METAL_VIEW_USAGE=3; shift ;;
     --halves-fast) export WINMAC_HALVES_LOCAL_FOR=known; shift ;;
+    --mfx-fg) export WINMAC_METALFX_FG_OWN=0 WINMAC_METALFX_FG_ALONE=0; shift ;;
+    --fg-ab) export WINMAC_METALFX_FG_OWN=ab WINMAC_METALFX_FG_ALONE=0; shift ;;
+    --direct-tex) export WINMAC_DIRECT_TEXTURES=1; shift ;;
+    --ds-store) export WINMAC_DSTORAGE_STORE=bcpack; shift ;;
     --crowd) export WINMAC_CROWD_DENSITY="$2"; shift 2 ;;
     --traffic) export WINMAC_TRAFFIC_DENSITY="$2"; shift 2 ;;
     --mods) export WINEDLLOVERRIDES="xinput1_4=n,b"; shift ;;

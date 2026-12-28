@@ -13,7 +13,14 @@
 
 ## M5 Optimization Fork (Dhwaj1108/WinMac)
 
-This fork tracks upstream WinMac **`v0.1.19`** (`6474f79` — including `feat/perf-as-played` `-1.2 to -1.6 ms` FG settle speedup, `feat/hdr-controls` live F10 HDR10 ↔ SDR toggle + dark-area lift, `WINMAC_HALVES_LOCAL_FOR=known`, `WINMAC_WIND_STEPS=4`, `WINMAC_MTL4_PRESENT_WHEN_DONE=1`, `WINMAC_AUDIO_PATIENCE_MS=1000`, and `WINMAC_FSR4_PREPARE=1`) with ready-to-use **16 GB Apple Silicon (M5) presets**, trackpad-friendly controls, and a surgical skin-corruption fix. When unset, default WinMac behaviour is unchanged.
+This fork tracks upstream WinMac **`v0.1.20`** (`94148e6` — including pixel-exact `WINMAC_FULL_SUN_SHADOWS=1` default on M5/M6, `PR #808` SDR Frame Gen cleanup, `gi_ultra`/full water reflection fixes, `WINMAC_IDLE_TEXTURE_MEMORY=60`, `WINMAC_XMA_QUIET=1`, `WINMAC_UPLOAD_HERE_KB=256`, `WINMAC_METAL_SHADOW_WATCH=1`, and `WINMAC_METAL_VIEW_POOL=1`) plus **4 ported wins from [`Silica01/Silica`](https://github.com/Silica01/Silica)** (GPL-3.0):
+
+- **`WINMAC_METAL_LAZY_STEP_MB=4`** (`ef81c10`, `crates/winmac-gpu/src/metal/memory.rs`) — wraps large commits in 4 MiB steps instead of 32 MiB (`0.6–0.9 GiB` less wired RAM driving on 16 GB in Silica's measurements).
+- **`WINMAC_WATCH_QUIET=1`** (`ef81c10`, `crates/winmac-gpu/src/watch/quiet.rs` + `striped.rs`) — skips stripe locks when DirectStorage writes hit unguarded `PageBits` ranges (`~2.6 ms` less lock wait/frame in Silica's drive).
+- **`WINMAC_PIN_TABLES=1`** (`ef81c10`, `crates/winmac-gpu/src/pinned.rs` + `descriptor/inline.rs` + `descriptor/metal.rs`) — locks hot descriptor slot tables & placed-view shape slabs in RAM (`VirtualLock` -> `mlock`).
+- **Custom 10-pass Metal 4 Frame Generator (`tools/metal/bridge/fg-own.h`)** (`6362997`, `22bebdb`, `ef81c10`) — behind `WINMAC_METALFX_FG_OWN=1` + `WINMAC_METALFX_FG_ALONE=1` (skips the ~52 MiB MetalFX interpolator while `fg-own.h` works; `ab` alternates every 2 s; `--mfx-fg` restores MetalFX FG).
+
+When unset, default WinMac behaviour is unchanged. *(Note: `v0.1.20` + Silica ports are compiled and unit-tested cleanly; live gameplay benchmarks on the new build are pending.)*
 
 ### Quick Start — 16 GB M5 Preset
 
@@ -23,24 +30,25 @@ Copy the example configs into your WinMac Saves directory and run the included l
 mkdir -p ~/Library/Application\ Support/WinMac/Saves/7952987A
 cp presets/16gb-m5/controls.example.ini ~/Library/Application\ Support/WinMac/Saves/controls.ini
 cp presets/16gb-m5/settings.example.ini ~/Library/Application\ Support/WinMac/Saves/7952987A/settings.ini
-./presets/16gb-m5/launch-16gb.sh        # add --hdr for live HDR10, --mods for ViceHook/Kerosene, or --compress to test M5 lossless texture compression
+./presets/16gb-m5/launch-16gb.sh        # add --hdr, --mods, --compress, --mfx-fg (MetalFX FG), --fg-ab (A/B test), --direct-tex, or --ds-store
 ```
 
-### Measured Benchmarks (16 GB MacBook Pro M5, pre-`v0.1.19` baseline)
+### Measured Benchmarks (16 GB MacBook Pro M5, pre-`v0.1.20` baseline)
 
 | Session | Mode | Median FPS | Avg / Peak FPS | Notes |
 |---|---|---|---|---|
 | `gtavi-20261226-102139.log` | Native (No FG) | `30.0` | `28.8` / `30.2` | `gpu_ms med=25.5`, `>=25 FPS: 92%`, `0` skin rebuilds |
 | `gtavi-20261226-142123.log` | Native (No FG) | `27.0` | `26.3` / `30.2` | Vice City Beach + NINE1NINE club interior |
 | `gtavi-20261227-131746.log` | **MetalFX 4 FG** | **`48.5 FG`** (`24.2` rendered) | peak **`60.3 FG`** (`30.1` rendered) | `~12.0–12.9 GB` RAM, `0` skin rebuilds |
+| `gtavi-20261228-105506.log` | **MetalFX 4 FG** (`v0.1.19`) | **`~52–58 FG`** (`~26–29` rendered, mins 00–26m) | peak **`62–65 FG`** HUD | `12.0–12.9 GB` RAM, `HEAT 0–1` open world; downtown `33–50 FG` |
 
 What this preset includes:
 - **16 GB Unified Memory tuned for 30 FPS / 48–60 FG FPS:** `1920x1080` output @ `50%` internal (`960x544`) via **FSR 4.1.2 Lite-RG** (MetalFX temporal fallback), Retina `linear` present, `WINMAC_CROWD_DENSITY=0.60`, `WINMAC_TRAFFIC_DENSITY=0.60`, `WINMAC_DRAW_SCALE=0.50`, `WINMAC_AMBIENT_FLOOR=0.28`, `WINMAC_KEPT_MIPS_MB=384`, `WINMAC_METAL_BUDGET_GB=6.8`, `WINMAC_METAL_GOVERNOR_GB=11.5`, `WINMAC_DSTORAGE_MEMCACHE_MB=192`, `WINMAC_SUBRENDER_WORKERS=5`, `WINMAC_METAL_THREAD_PRIORITY=1`.
-- **`v0.1.19` M5 speed & stability switches enabled:** `WINMAC_WIND_STEPS=4` (`1.2 -> 0.4 ms`), `WINMAC_METALFX_FG_SETTLE=1` (`~1.1–1.6 ms` faster generated frames), `WINMAC_METALFX_FG_FLOW_DIV=4` (`~0.3 ms` faster optical flow), `WINMAC_MTL4_PRESENT_WHEN_DONE=1` (prevents 4 s Metal 4 stalls), `WINMAC_AUDIO_PATIENCE_MS=1000` (reduces load-time crackle), and `WINMAC_FSR4_PREPARE=1` (`21.8 -> 0.8 ms` first-frame encode). `WINMAC_HALVES_LOCAL_FOR=known` is left opt-in (`--halves-fast`) because it caused distant building/road/signboard shadow flicker on 16 GB M5; `--compress` (`WINMAC_METAL_VIEW_USAGE=3`) is also opt-in.
-- **Clean SDR default (live HDR optional):** `WINMAC_HDR=0` by default to prevent blown-out skies/clouds on displays with low EDR headroom; pass `--hdr` or toggle live in **F10 → HDR** (`v0.1.19`).
+- **`v0.1.19` + `v0.1.20` safe M5 switches enabled:** `WINMAC_WIND_STEPS=4`, `WINMAC_METALFX_FG_SETTLE=1`, `WINMAC_METALFX_FG_FLOW_DIV=4`, `WINMAC_MTL4_PRESENT_WHEN_DONE=1`, `WINMAC_AUDIO_PATIENCE_MS=1000`, `WINMAC_FSR4_PREPARE=1`, `WINMAC_FULL_SUN_SHADOWS=1`, `WINMAC_IDLE_TEXTURE_MEMORY=60`, `WINMAC_XMA_QUIET=1`, `WINMAC_UPLOAD_HERE_KB=256`, `WINMAC_METAL_SHADOW_WATCH=1`, and `WINMAC_METAL_VIEW_POOL=1`. `WINMAC_HALVES_LOCAL_FOR=known` (`--halves-fast`), `WINMAC_DIRECT_TEXTURES` (`--direct-tex`), `WINMAC_DSTORAGE_STORE=bcpack` (`--ds-store`), and `--compress` (`WINMAC_METAL_VIEW_USAGE=3`) remain opt-in.
+- **Clean SDR default (live HDR optional):** `WINMAC_HDR=0` by default to prevent blown-out skies/clouds on displays with low EDR headroom; pass `--hdr` or toggle live in **F10 → HDR**.
 - **Skin-corruption fix with fast texture uploads:** Keeps `WINMAC_METAL_TEX_MIP_DROP=1` for giant `2048`/`4096` world textures while protecting `<=1024` BC3 (`DXGI 76/77/78`) character skin/tattoo atlases from mip-drop noise in `crates/winmac-gpu/src/metal/texture.rs`.
 - **Trackpad-friendly & flight controls:** `WINMAC_AIM_TOGGLE=1`, `Z` (`LT`) / `T` (`RT`) alongside mouse clicks for simultaneous-hold activities on Apple Force Touch trackpads, `WINMAC_FLIGHT_MOUSE=0`, and Arrow-key arcade flight (`UP` climbs, `DOWN` dives).
-- **Planned follow-up ports (research notes from `Silica01/Silica`):** `2 MB` arena step / `64 MB` small heaps (~`0.7 GB` less driving RAM on 16 GB), `ATOMIC_LOCKS=rest` (`RG32Uint` native texture atomics for crowd hair), and `FAST_DIE` GPU thermal-throttle logging.
+- **Attribution:** The `LAZY_STEP_MB`, `WATCH_QUIET`, `PIN_TABLES`, and `fg-own.h` ports are adapted from [`Silica01/Silica`](https://github.com/Silica01/Silica) (GPL-3.0). *(If building `v0.1.20` from source and using `WINMAC_SHORT_YIELD`, run `./setup.sh` once to apply the new Wine patch.)*
 
 ### Additional Fork Variables
 
@@ -50,6 +58,10 @@ What this preset includes:
 | `WINMAC_RENDER_SCALE` | `0.25`–`1.0` | Scales 3D internal render size on a `16` px grid when `WINMAC_UPSCALER_MODE` isn't set. |
 | `WINMAC_OUTPUT_SIZE` | `<W>x<H>` (`W >= 640`, `H >= 360`) | Writes `video.resolutionFullscreen` and patches the UI pool size (requires `WINMAC_GRAPHICS_PRESET`). |
 | `WINMAC_AIM_TOGGLE` / `WINMAC_FLIGHT_MOUSE` | `0` / `1` | Toggle aim on trackpad / disable mouse-click throttle+brake in aircraft (`flight_mouse=0`). |
+| `WINMAC_METAL_LAZY_STEP_MB` | `1`–`32` (default `32`, preset `4`) | Power-of-two lazy-residency wrap step size in MiB (ported from `Silica01/Silica` `ef81c10`). |
+| `WINMAC_WATCH_QUIET` | `0`, `1`, `2` (preset `1`) | Skips write-watch stripe locks when announced writes hit unguarded `PageBits` ranges (`2` A/B toggles; ported from `Silica01/Silica` `ef81c10`). |
+| `WINMAC_PIN_TABLES` | `0` / `1` (preset `1`) | Locks hot descriptor slot tables & placed-view shape slabs in memory (`VirtualLock`; ported from `Silica01/Silica` `ef81c10`). |
+| `WINMAC_METALFX_FG_OWN` / `_ALONE` | `0`, `1`, `ab` (preset `1`/`1`) | Custom 10-pass Metal 4 frame generator replacing MetalFX interpolator + skipping its ~52 MiB allocation (`--mfx-fg` / `--fg-ab`; ported from `Silica01/Silica` `6362997` + `22bebdb` + `ef81c10`). |
 | `WINMAC_SKIP_COMPUTE_HASHES` | Comma-separated prefixes | Omits matching compute dispatches via `held_back`. |
 
 ---
