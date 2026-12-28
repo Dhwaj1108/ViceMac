@@ -519,13 +519,13 @@ const PLACED_CACHE_CAP: usize = 2048;
 /// One shard of [`PLACED_CACHE`]: its entries, and the size past which
 /// the next insert walks them for evicted owners.
 struct PlacedShard {
-    entries: HashMap<u64, CachedMetalView>,
+    entries: crate::quick::Map<u64, CachedMetalView>,
     prune_above: usize,
 }
 
 impl PlacedShard {
     fn new() -> Self {
-        Self { entries: HashMap::new(), prune_above: PLACED_CACHE_CAP }
+        Self { entries: crate::quick::Map::default(), prune_above: PLACED_CACHE_CAP }
     }
 
     /// Past `prune_above`, drops the entries of evicted textures, and all
@@ -650,10 +650,10 @@ pub(crate) fn take_deferred_forget_patches() -> u64 {
 /// Per-stripe state guarded by `MetalHeap::slot_locks[sid]`.
 #[derive(Default)]
 struct StripeState {
-    textures: HashMap<u32, Arc<crate::metal::texture::MetalTexture>>,
+    textures: crate::quick::Map<u32, Arc<crate::metal::texture::MetalTexture>>,
     /// Per-slot count of active `ForgetMode::DeferUntilComplete` entries waiting
     /// for `finish_forgotten_slots` after in-flight GPU work completes.
-    deferred_forgets: HashMap<u32, u32>,
+    deferred_forgets: crate::quick::Map<u32, u32>,
 }
 
 /// A title heap's Metal twin.
@@ -693,11 +693,11 @@ pub(crate) struct MetalHeap {
     /// A view heap's view-stride table.
     strides: Option<Ours>,
     /// Slots currently viewing a depth/stencil texture: `(texture, unordered)`.
-    depth_slots: RwLock<HashMap<u32, (Arc<crate::metal::texture::MetalTexture>, bool)>>,
+    depth_slots: RwLock<crate::quick::Map<u32, (Arc<crate::metal::texture::MetalTexture>, bool)>>,
     /// Lock-free bitset mirroring keys in `depth_slots` so non-depth slots skip locking.
     depth_bits: Box<[AtomicU64]>,
     /// Slots holding an unordered view of a texture kind named by `crate::texback`.
-    texback_slots: RwLock<HashMap<u32, usize>>,
+    texback_slots: RwLock<crate::quick::Map<u32, usize>>,
     /// Lock-free bitset mirroring keys in `texback_slots`.
     texback_bits: Box<[AtomicU64]>,
     /// Slots currently referencing a [`TypedView`], keeping its `Arc` alive
@@ -833,9 +833,9 @@ impl MetalHeap {
             forgotten_epoch: AtomicU64::new(0),
             memory: None,
             strides: None,
-            depth_slots: RwLock::new(HashMap::new()),
+            depth_slots: RwLock::new(crate::quick::Map::default()),
             depth_bits: (0..(count as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
-            texback_slots: RwLock::new(HashMap::new()),
+            texback_slots: RwLock::new(crate::quick::Map::default()),
             texback_bits: (0..(count as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             typed_slots: RwLock::new(HashMap::new()),
             typed_bits: (0..(count as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
@@ -1429,7 +1429,7 @@ impl MetalHeap {
     #[allow(clippy::type_complexity)]
     fn clear_in_stripe(
         &self,
-        stripe: &mut HashMap<u32, Arc<crate::metal::texture::MetalTexture>>,
+        stripe: &mut crate::quick::Map<u32, Arc<crate::metal::texture::MetalTexture>>,
         index: u32,
     ) -> Option<DeferredDrop> {
         let idx_u = index as usize;
@@ -1499,7 +1499,7 @@ impl MetalHeap {
     #[allow(clippy::type_complexity)]
     fn write_view_in_stripe(
         &self,
-        stripe: &mut HashMap<u32, Arc<crate::metal::texture::MetalTexture>>,
+        stripe: &mut crate::quick::Map<u32, Arc<crate::metal::texture::MetalTexture>>,
         index: u32,
         key: u64,
         generation: u32,
@@ -1796,7 +1796,7 @@ impl MetalHeap {
     #[allow(clippy::type_complexity)]
     fn write_cached_in_stripe(
         &self,
-        stripe: &mut HashMap<u32, Arc<crate::metal::texture::MetalTexture>>,
+        stripe: &mut crate::quick::Map<u32, Arc<crate::metal::texture::MetalTexture>>,
         index: u32,
         key: u64,
         hit: ResolvedCachedView,
@@ -2074,7 +2074,7 @@ impl MetalHeap {
         let me = self as *const MetalHeap as usize;
         {
             let mut uses = use_shard(wrap_id).lock().unwrap_or_else(|e| e.into_inner());
-            uses.get_or_insert_with(HashMap::new).entry(wrap_id).or_default().insert((me, chunk));
+            uses.get_or_insert_with(crate::quick::Map::default).entry(wrap_id).or_default().insert((me, chunk));
         }
         self.chunk_mark_wrap(chunk, wrap_id);
     }
@@ -2098,7 +2098,7 @@ impl MetalHeap {
             }
             {
                 let mut uses = USES[shard].lock().unwrap_or_else(|e| e.into_inner());
-                let map = uses.get_or_insert_with(HashMap::new);
+                let map = uses.get_or_insert_with(crate::quick::Map::default);
                 let mut prev = (0u64, u32::MAX);
                 for &(wrap_id, chunk) in &items[i..j] {
                     if (wrap_id, chunk) == prev {
@@ -2135,7 +2135,7 @@ static LIVE: Mutex<Option<HashMap<usize, Weak<MetalHeap>>>> = Mutex::new(None);
 /// contain slots made from that wrap (`forget_uses` scans each chunk's
 /// `slot_wraps` under `BUILDING.write()`).
 const USE_SHARDS: usize = 64;
-type UseMap = HashMap<u64, std::collections::HashSet<(usize, u32)>>;
+type UseMap = crate::quick::Map<u64, crate::quick::Set<(usize, u32)>>;
 static USES: [Mutex<Option<UseMap>>; USE_SHARDS] = [const { Mutex::new(None) }; USE_SHARDS];
 
 #[inline]

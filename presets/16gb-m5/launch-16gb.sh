@@ -32,7 +32,7 @@ export WINMAC_PRESENT_MAX="${WINMAC_PRESENT_MAX:-1920x1080}"
 export WINMAC_UPSCALER_MODE="${WINMAC_UPSCALER_MODE:-50%}"
 export WINMAC_METALFX_SHARPNESS="${WINMAC_METALFX_SHARPNESS:-0.90}"
 export WINMAC_METAL_RETINA="${WINMAC_METAL_RETINA:-1}"
-export WINMAC_METAL_PRESENT_FILTER="${WINMAC_METAL_PRESENT_FILTER:-linear}"
+export WINMAC_METAL_PRESENT_FILTER="${WINMAC_METAL_PRESENT_FILTER:-metalfx}"
 export WINMAC_HDR="${WINMAC_HDR:-0}"
 export WINMAC_HDR_MAX_NITS="${WINMAC_HDR_MAX_NITS:-600}"
 export WINMAC_HDR_PAPER_WHITE="${WINMAC_HDR_PAPER_WHITE:-160}"
@@ -122,7 +122,9 @@ export WINMAC_DISPATCH_CLAMPS="${WINMAC_DISPATCH_CLAMPS:-1}"
 # WinMac v0.1.19 measured M5 (Apple family 10) optimizations.
 # WINMAC_HALVES_LOCAL_FOR=known is opt-in (--halves-fast): skipping cross-half sync on those 27 shaders
 # caused distant building/road/signboard shadow flicker on 16 GB M5.
-export WINMAC_WIND_STEPS="${WINMAC_WIND_STEPS:-4}"
+export WINMAC_WIND_STEPS="${WINMAC_WIND_STEPS:-2}"
+export WINMAC_METAL_DIRECT_INDIRECT_COMPUTE="${WINMAC_METAL_DIRECT_INDIRECT_COMPUTE:-0}"
+export WINMAC_TEXTURE_WORKERS="${WINMAC_TEXTURE_WORKERS:-4}"
 export WINMAC_METALFX_FG_SETTLE="${WINMAC_METALFX_FG_SETTLE:-1}"
 export WINMAC_METALFX_FG_FLOW_DIV="${WINMAC_METALFX_FG_FLOW_DIV:-4}"
 export WINMAC_MTL4_PRESENT_WHEN_DONE="${WINMAC_MTL4_PRESENT_WHEN_DONE:-1}"
@@ -154,6 +156,9 @@ while [ $# -gt 0 ]; do
     --sdr) export WINMAC_HDR=0; shift ;;
     --fsr4) export WINMAC_FSR4=1; shift ;;
     --no-fsr4) export WINMAC_FSR4=0; shift ;;
+    --wires) export WINMAC_WIRE_OVERLAY=1; shift ;;
+    --safe-indirect) export WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=0; shift ;;
+    --fast-shadows) export WINMAC_FULL_SUN_SHADOWS=0; shift ;;
     --visual) export WINMAC_GRAPHICS_PRESET=visual; shift ;;
     --low-preset) export WINMAC_GRAPHICS_PRESET=low; shift ;;
     --compress) export WINMAC_METAL_VIEW_USAGE=3; shift ;;

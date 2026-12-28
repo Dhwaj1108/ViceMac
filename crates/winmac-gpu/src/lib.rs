@@ -210,6 +210,7 @@ mod primitive;
 pub mod profile;
 pub mod query;
 pub mod queue;
+pub(crate) mod quick;
 mod pinned;
 // Plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
