@@ -67,7 +67,8 @@ export WINMAC_FOG_FIX="${WINMAC_FOG_FIX:-1}"
 export WINMAC_METALFX_TEMPORAL_CLAMP="${WINMAC_METALFX_TEMPORAL_CLAMP:-1}"
 export WINMAC_METALFX_AUTO_EXPOSURE="${WINMAC_METALFX_AUTO_EXPOSURE:-1}"
 export WINMAC_METAL_GOVERNOR="${WINMAC_METAL_GOVERNOR:-1}"
-export WINMAC_METAL_GOVERNOR_GB="${WINMAC_METAL_GOVERNOR_GB:-11.5}"
+# Use macOS working-set auto cap (11.84 GiB -> 11.10 GiB target): 11.5 (10.78) caused 204-244 eviction passes/min in main city.
+unset WINMAC_METAL_GOVERNOR_GB
 export WINMAC_METAL_BUDGET_GB="${WINMAC_METAL_BUDGET_GB:-6.8}"
 export WINMAC_KEPT_MIPS_MB="${WINMAC_KEPT_MIPS_MB:-384}"
 # Safe with <=1024 BC3 protection in crates/winmac-gpu/src/metal/texture.rs
