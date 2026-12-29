@@ -1134,17 +1134,20 @@ static void install_mouse_monitor_main(void)
 static int present_filter_env(void)
 {
     const char *e = getenv("WINMAC_METAL_PRESENT_FILTER");
-    return !e ? 0 : !strcmp(e, "linear") ? 1 : !strcmp(e, "metalfx") ? 2 : 0;
+    return !e ? 0 : !strcmp(e, "linear") ? 1 : !strcmp(e, "metalfx") ? 2 : !strcmp(e, "edge") ? 3 : 0;
 }
 static int present_filter_mode = -1;
 static int present_filter(void)
 {
     if (present_filter_mode < 0) {
         present_filter_mode = present_filter_env();
-        if (present_filter_mode) fprintf(stderr, "winmac_metal: present filter %s\n", present_filter_mode == 1 ? "linear" : "metalfx");
+        if (present_filter_mode)
+            fprintf(stderr, "winmac_metal: present filter %s\n",
+                    present_filter_mode == 1 ? "linear" : present_filter_mode == 2 ? "metalfx" : "edge");
     }
     return present_filter_mode;
 }
+#include "present-edge.h"
 static id<MTLFXSpatialScaler> fx_scaler;
 static id<MTLTexture> fx_in, fx_out;
 static NSUInteger fx_iw, fx_ih, fx_ow, fx_oh;
