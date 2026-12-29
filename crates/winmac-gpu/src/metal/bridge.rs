@@ -665,6 +665,33 @@ pub(crate) fn promote_current_thread_qos(realtime: bool) -> (bool, i32, i64, i64
     (status == 0 && args.ok != 0, status, args.qos_rc as i64, args.rt_kr as i64)
 }
 
+/// Raises a normal-importance command-list recording thread to Mach precedence `importance` (1..=31)
+/// through the Metal Unix bridge without lowering threads already placed higher.
+/// Returns `(raised, status, previous_importance, kr)`.
+pub(crate) fn raise_recorder_importance(importance: u64) -> (bool, i32, i64, i64) {
+    let bridge = if let Some(&b) = SHARED.get() {
+        b
+    } else if let Ok(b) = Bridge::load() {
+        let _ = SHARED.set(b);
+        b
+    } else {
+        return (false, -1, -1, -1);
+    };
+    let mut args = ThreadQosArgs {
+        qos_class: 0,
+        relative: importance,
+        rt_period_ns: 0,
+        rt_comp_ns: 0,
+        rt_constraint_ns: 0,
+        ok: 0,
+        qos_rc: 0,
+        rt_kr: 0,
+    };
+    // SAFETY: `ThreadQosArgs` matches `struct thread_qos_args` in `metal-bridge.sh`.
+    let status = unsafe { bridge.call(Call::ThreadQos, &mut args) };
+    (status == 0 && args.ok != 0, status, args.qos_rc as i64, args.rt_kr as i64)
+}
+
 /// Which frame threads `WINMAC_METAL_THREAD_PRIORITY` promotes: `1` all, or a list of `submit`, `completion`, `heap`
 /// and `upload`; unset or `0` none.
 fn promotes(value: &str, thread: &str) -> bool {

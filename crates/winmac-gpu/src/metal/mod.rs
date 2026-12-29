@@ -16,6 +16,8 @@ mod freeze;
 #[cfg(windows)]
 pub(crate) mod governor;
 #[cfg(windows)]
+pub(crate) mod list_priority;
+#[cfg(windows)]
 pub(crate) mod memory;
 pub(crate) mod mipcard;
 #[cfg(windows)]

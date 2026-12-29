@@ -143,6 +143,8 @@ export WINMAC_LEAN_SHADERS="${WINMAC_LEAN_SHADERS:-1}"
 # Override v0.1.21 PR #350 (16gb.txt 250 ms wait written for Rosetta M5 Air): cap at 50 ms on native M5 to stop quarter-second hitches
 export WINMAC_GRAPHICS_BUDGET_MS="${WINMAC_GRAPHICS_BUDGET_MS:-50}"
 export WINMAC_COMPUTE_BUDGET_MS="${WINMAC_COMPUTE_BUDGET_MS:-50}"
+# Ported Silica 0.3.5 (238b202): raise only confirmed command-list recording threads (9->14) above job workers
+export WINMAC_LIST_PRIORITY="${WINMAC_LIST_PRIORITY:-1}"
 # Ported Silica01/Silica wins (GPL-3.0: ef81c10, 6362997, 22bebdb)
 export WINMAC_METAL_LAZY_STEP_MB="${WINMAC_METAL_LAZY_STEP_MB:-4}"
 export WINMAC_WATCH_QUIET="${WINMAC_WATCH_QUIET:-1}"

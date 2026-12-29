@@ -9094,6 +9094,27 @@ struct thread_qos_args {
 static NTSTATUS set_thread_qos(void *p)
 {
     struct thread_qos_args *a = p;
+    // WINMAC_LIST_PRIORITY: raise a normal-importance recording thread to `relative` (1..31)
+    // without lowering threads the title or WinMac already placed higher (e.g. TIME_CRITICAL, submit).
+    if (a->rt_period_ns == 0 && a->qos_class == 0 && a->relative > 0 && a->relative <= 31) {
+        mach_port_t port = pthread_mach_thread_np(pthread_self());
+        thread_precedence_policy_data_t cur = {0};
+        mach_msg_type_number_t count = THREAD_PRECEDENCE_POLICY_COUNT;
+        boolean_t get_default = FALSE;
+        kern_return_t gkr = thread_policy_get(port, THREAD_PRECEDENCE_POLICY, (thread_policy_t)&cur, &count, &get_default);
+        a->qos_rc = (gkr == KERN_SUCCESS) ? (u64)(int64_t)cur.importance : (u64)(int64_t)(-1000 - gkr);
+        int target = (int)a->relative;
+        if (gkr == KERN_SUCCESS && cur.importance >= 0 && cur.importance < target) {
+            thread_precedence_policy_data_t prec = { .importance = target };
+            kern_return_t kr = thread_policy_set(port, THREAD_PRECEDENCE_POLICY, (thread_policy_t)&prec, THREAD_PRECEDENCE_POLICY_COUNT);
+            a->rt_kr = (u64)(int64_t)kr;
+            a->ok = (kr == KERN_SUCCESS) ? 1 : 0;
+        } else {
+            a->rt_kr = 0;
+            a->ok = 0;
+        }
+        return 0;
+    }
     int rc = pthread_set_qos_class_self_np((qos_class_t)a->qos_class, (int)(int64_t)a->relative);
     a->qos_rc = (u64)(int64_t)rc;
     a->rt_kr = 0;
