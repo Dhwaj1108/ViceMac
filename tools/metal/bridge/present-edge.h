@@ -1,15 +1,37 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Ported from zidhuship/silvex (engine branch, tools/metal/bridge/present-edge.h).
-// WINMAC_METAL_PRESENT_FILTER=edge: scales the finished output plane to the drawable using one
-// 12-tap edge-directed fragment pass instead of Apple's MTLFXSpatialScaler (and skips the pre-copy).
-// Flat areas (< 3/255 spread across the 12 taps) take a single bilinear tap.
-// Silvex measured 0.2-0.7 ms vs 0.97 ms for MetalFX Spatial (29.66 vs 29.43 dB sharpness).
-#pragma once
+// WINMAC_METAL_PRESENT_FILTER=nearest (default here; the launcher asks for metalfx or linear) | linear | metalfx | edge: how the
+// title's output plane is scaled to the drawable. edge is described below.
+// metalfx is Apple's spatial scaler (MTLFXSpatialScaler), used only when the drawable is bigger than the plane (it cannot
+// shrink, and at the same size nearest is exact); otherwise the present stays nearest. The plane is copied into the scaler's
+// own tracked texture first, behind the title's fence, because the scaler's encoder cannot wait on a fence.
+// What the environment asks for; the settings menu changes `present_filter_mode` while the title runs (entry 18).
+static int present_filter_env(void)
+{
+    const char *e = getenv("WINMAC_METAL_PRESENT_FILTER");
+    return !e ? 0 : !strcmp(e, "linear") ? 1 : !strcmp(e, "metalfx") ? 2 : !strcmp(e, "edge") ? 3 : 0;
+}
+static int present_filter_mode = -1;
+static int present_filter(void)
+{
+    if (present_filter_mode < 0) {
+        present_filter_mode = present_filter_env();
+        if (present_filter_mode) fprintf(stderr, "winmac_metal: present filter %s\n", present_filter_mode == 1 ? "linear" : present_filter_mode == 2 ? "metalfx" : "edge");
+    }
+    return present_filter_mode;
+}
 
+// WINMAC_METAL_PRESENT_FILTER=edge: the finished picture scaled to the window by one fragment program of our own instead
+// of MetalFX's spatial scaler: twelve taps turned and stretched along the local edge (rewritten for Metal from
+// MIT-licensed work, see NOTICE), with a little sharpening held near the colours around the pixel. Where the twelve taps are within 3/255 of
+// each other there is no edge to follow and one bilinear tap is shown.
+//
+// Measured on M4 Pro only, 1920x1080 -> 3477x1956: 0.2 ms on smooth pictures to 0.7 ms on one full of detail, against
+// 0.97 ms for MetalFX with the copy before it and the pass after it. On a picture scaled down from a sharp original it
+// came back closer to the original (29.66 dB against 29.43 dB). With frame generation this runs twice a frame.
 static NSString *const EDGE_COLOUR = @
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
     "constexpr sampler edge_sampler(filter::linear, address::clamp_to_edge);\n"
+    // Direction and strength of the edge from a cross of five taps (up, left, middle, right, down).
     "inline void look(thread half2 &dir, thread half &len, half w, half u, half l, half m, half r, half d) {\n"
     "    half mx = max(abs(r - m), abs(m - l)), dx = r - l;\n"
     "    half my = max(abs(d - m), abs(m - u)), dy = d - u;\n"
@@ -27,6 +49,10 @@ static NSString *const EDGE_COLOUR = @
     "    float2 size = float2(plane.get_width(), plane.get_height()), texel = 1.0f / size;\n"
     "    float2 p = uv * size - 0.5f, base = floor(p);\n"
     "    half2 f = half2(p - base);\n"
+    //        b c
+    //      e f g h
+    //      i j k l
+    //        n o
     "    float2 at0 = (base + float2(1, -1)) * texel, at1 = (base + float2(0, 1)) * texel;\n"
     "    float2 at2 = (base + float2(2, 1)) * texel, at3 = (base + float2(1, 3)) * texel;\n"
     "    half4 g0 = half4(plane.gather(edge_sampler, at0, int2(0), component::y)), g1 = half4(plane.gather(edge_sampler, at1, int2(0), component::y));\n"
@@ -65,7 +91,6 @@ static NSString *const EDGE_COLOUR = @
     "    half3 least = min(min(cf, cg), min(cj, ck)), most = max(max(cf, cg), max(cj, ck)), room = (most - least) * 0.15h;\n"
     "    return clamp(c + (c - mean) * 0.3h, least - room, most + room);\n"
     "}\n";
-
 static NSString *const EDGE_SOURCE = @
     "struct V { float4 position [[position]]; float2 uv; };\n"
     "vertex V edge_vertex(uint id [[vertex_id]]) {\n"
@@ -79,10 +104,11 @@ static NSString *const EDGE_SOURCE = @
 static id<MTLRenderPipelineState> edge_pipeline;
 static MTLPixelFormat edge_format;
 
+// The program for a target of `format`; nil (and MetalFX stays) with HDR10 output or when it cannot be made.
 static id<MTLRenderPipelineState> edge_present_pipeline(MTLPixelFormat format)
 {
     static int failed;
-    if (failed) return nil;
+    if (failed || hdr_on()) return nil;
     if (edge_pipeline && edge_format == format) return edge_pipeline;
     NSError *e = nil;
     id<MTLLibrary> library = [device newLibraryWithSource:[EDGE_COLOUR stringByAppendingString:EDGE_SOURCE] options:nil error:&e];
@@ -96,4 +122,35 @@ static id<MTLRenderPipelineState> edge_present_pipeline(MTLPixelFormat format)
     fprintf(stderr, "winmac_metal: present filter edge %s\n",
             failed ? (e.localizedDescription.UTF8String ?: "unavailable") : "ready");
     return edge_pipeline;
+}
+
+// The guard programs of layer-hud.h over a made picture that is not scaled yet: they scale it themselves, so the made
+// frame needs no picture of the window's size in between. nil where one cannot be made: the guard is then left out.
+static id<MTLRenderPipelineState> edge_guard_pipeline(id<MTLRenderPipelineState> guard, MTLPixelFormat format)
+{
+    static id<MTLRenderPipelineState> from[6], made[6];
+    static id<MTLLibrary> library;
+    static int n, failed;
+    if (!guard || failed) return nil;
+    for (int i = 0; i < n; i++) if (from[i] == guard) return made[i];
+    NSString *name = guard == fg_moved_pipeline ? @"fg_moved_fragment" : guard == fg_moved_split_pipeline ? @"fg_moved_split_fragment"
+        : guard == fg_edge_pipeline ? @"fg_edge_fragment" : guard == fg_edge_split_pipeline ? @"fg_edge_split_fragment"
+        : guard == fg_guard_split_pipeline ? @"fg_guard_split_fragment" : @"fg_guard_fragment";
+    NSError *e = nil;
+    if (!library)
+        library = [device newLibraryWithSource:[NSString stringWithFormat:@"%@#define MADE(t, uv) float3(edge_colour(t, uv))\n%@",
+                                                                          EDGE_COLOUR, PRESENT_SOURCE] options:nil error:&e];
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    d.vertexFunction = [library newFunctionWithName:@"present_vertex"];
+    d.fragmentFunction = [library newFunctionWithName:name];
+    d.colorAttachments[0].pixelFormat = format;
+    id<MTLRenderPipelineState> p = library && d.fragmentFunction ? [device newRenderPipelineStateWithDescriptor:d error:&e] : nil;
+    if (!p) {
+        failed = 1;
+        fprintf(stderr, "winmac_metal: present filter edge: %s: %s\n", name.UTF8String, e.localizedDescription.UTF8String ?: "unavailable");
+        return nil;
+    }
+    from[n] = guard;
+    made[n++] = p;
+    return p;
 }

@@ -138,6 +138,8 @@ export WINMAC_XMA_QUIET="${WINMAC_XMA_QUIET:-1}"
 export WINMAC_UPLOAD_HERE_KB="${WINMAC_UPLOAD_HERE_KB:-256}"
 export WINMAC_METAL_SHADOW_WATCH="${WINMAC_METAL_SHADOW_WATCH:-1}"
 export WINMAC_METAL_VIEW_POOL="${WINMAC_METAL_VIEW_POOL:-1}"
+# WinMac v0.1.21: map converted shader libraries & drop translated bytes after pipeline creation (-200+ MiB RAM on M5)
+export WINMAC_LEAN_SHADERS="${WINMAC_LEAN_SHADERS:-1}"
 # Ported Silica01/Silica wins (GPL-3.0: ef81c10, 6362997, 22bebdb)
 export WINMAC_METAL_LAZY_STEP_MB="${WINMAC_METAL_LAZY_STEP_MB:-4}"
 export WINMAC_WATCH_QUIET="${WINMAC_WATCH_QUIET:-1}"
