@@ -140,6 +140,9 @@ export WINMAC_METAL_SHADOW_WATCH="${WINMAC_METAL_SHADOW_WATCH:-1}"
 export WINMAC_METAL_VIEW_POOL="${WINMAC_METAL_VIEW_POOL:-1}"
 # WinMac v0.1.21: map converted shader libraries & drop translated bytes after pipeline creation (-200+ MiB RAM on M5)
 export WINMAC_LEAN_SHADERS="${WINMAC_LEAN_SHADERS:-1}"
+# Override v0.1.21 PR #350 (16gb.txt 250 ms wait written for Rosetta M5 Air): cap at 50 ms on native M5 to stop quarter-second hitches
+export WINMAC_GRAPHICS_BUDGET_MS="${WINMAC_GRAPHICS_BUDGET_MS:-50}"
+export WINMAC_COMPUTE_BUDGET_MS="${WINMAC_COMPUTE_BUDGET_MS:-50}"
 # Ported Silica01/Silica wins (GPL-3.0: ef81c10, 6362997, 22bebdb)
 export WINMAC_METAL_LAZY_STEP_MB="${WINMAC_METAL_LAZY_STEP_MB:-4}"
 export WINMAC_WATCH_QUIET="${WINMAC_WATCH_QUIET:-1}"
