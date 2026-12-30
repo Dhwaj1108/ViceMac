@@ -28,7 +28,7 @@
     <text x="96" y="172" font-size="90" font-weight="800" fill="url(#viceTitle)" letter-spacing="-2">ViceMac</text>
     <rect x="100" y="196" width="220" height="6" rx="3" fill="url(#accent)"/>
     <text x="98" y="250" font-size="25" fill="#e5ddf7">16 GB Apple Silicon (M5) tuned fork of WinMac</text>
-    <text x="98" y="290" font-size="20" fill="#9fb0d9">Native ARM64 · 16x Aniso · 3x MetalFX Frame Gen default</text>
+    <text x="98" y="290" font-size="20" fill="#9fb0d9">Native ARM64 · 16x Aniso · v0.1.22 · 2x/3x MetalFX FG</text>
   </g>
 
   <!-- A program window -->
@@ -39,7 +39,7 @@
     <circle cx="22" cy="17" r="6" fill="#ff6b6b"/>
     <circle cx="42" cy="17" r="6" fill="#ffc35b"/>
     <circle cx="62" cy="17" r="6" fill="#4cd38a"/>
-    <text x="82" y="22" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="url(#viceTitle)">ViceMac v0.1.21</text>
+    <text x="82" y="22" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="url(#viceTitle)">ViceMac v0.1.22</text>
     <rect x="20" y="52" width="160" height="10" rx="5" fill="#ff5db1" opacity="0.85"/>
     <rect x="20" y="74" width="240" height="10" rx="5" fill="#ffffff" opacity="0.20"/>
     <rect x="20" y="96" width="200" height="10" rx="5" fill="#ffffff" opacity="0.20"/>

@@ -4,14 +4,14 @@
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-**ViceMac** is a tuned **16 GB Apple Silicon (M5) compatibility layer and launcher** for running an Xbox Series title you own on macOS — featuring a native **ARM64 + CrossArchitecture** runtime, **sharper visuals** (`16×` anisotropic filtering, MetalFX Temporal, `edge` present filter, `<=1024 BC3` skin fix, SDR default), **more stable frame pacing**, and **3× MetalFX Frame Generation ON by default** (`--fg2` / `--no-fg` supported).
+**ViceMac** is a tuned **16 GB Apple Silicon (M5) compatibility layer and launcher** for running an Xbox Series title you own on macOS — featuring a native **ARM64 + CrossArchitecture** runtime, **sharper visuals** (`16×` anisotropic filtering, MetalFX Temporal, `edge` present filter, `<=1024 BC3` skin fix, SDR default), **WinMac `v0.1.22` M5 CPU/GPU shortcuts**, and **low-latency `2×` MetalFX Frame Generation ON by default** (`--fg3` for `100+` open-area showcases, `--no-fg` for pure native).
 
 > **Required Credit (GPL-3.0 §7b):**
 > ```text
 > Contains code from WinMac by sahib453 and the WinMac contributors
 > https://github.com/sahib453/WinMac
 > ```
-> ViceMac is a modified fork of WinMac (tracking upstream **`v0.1.21`**, `1cff14ca`). Internal backend crate/binary/env identifiers remain compatible so upstream crash fixes stay mergeable. **This repository contains no game files, code or assets.** You need your own copy of the title. See [NOTICE](NOTICE).
+> ViceMac is a modified fork of WinMac (tracking upstream **`v0.1.22`**, `9628ba74`). Internal backend crate/binary/env identifiers remain compatible so upstream crash fixes stay mergeable. **This repository contains no game files, code or assets.** You need your own copy of the title. See [NOTICE](NOTICE).
 
 ---
 
@@ -23,22 +23,30 @@ Already have an earlier checkout? Run the one-command updater (keeps your saves,
 ./presets/16gb-m5/update.sh
 ```
 
-Then launch ViceMac (now defaults to **3× MetalFX Frame Generation**):
+Then launch ViceMac (defaults to low-latency **2× MetalFX Frame Generation**; pass `--fg3` for `3×` in open areas):
 
 ```bash
-./presets/16gb-m5/launch-arm64.sh           # Recommended: Native ARM64 + 3x FG
-./presets/16gb-m5/launch-arm64.sh --mods    # With mods (requires ViceHook.ini storage_hook=0)
-./presets/16gb-m5/launch-arm64.sh --fg2     # 2x Frame Generation
-./presets/16gb-m5/launch-arm64.sh --no-fg   # Pure native FPS (no synthetic frames)
-./presets/16gb-m5/launch-arm64.sh --drops   # Opt-in raindrop gray-box fix
+./presets/16gb-m5/launch-arm64.sh                # Recommended: Native ARM64 + 2x FG (snappier ~29 ms)
+./presets/16gb-m5/launch-arm64.sh --mods         # With mods (requires ViceHook.ini storage_hook=0)
+./presets/16gb-m5/launch-arm64.sh --fg3          # 3x Frame Generation (~103-108 FG in open areas)
+./presets/16gb-m5/launch-arm64.sh --no-fg        # Pure native FPS (no synthetic frames)
+./presets/16gb-m5/launch-arm64.sh --skip-intro   # Skip opening movie (WinMac #888)
+./presets/16gb-m5/launch-arm64.sh --drops        # Opt-in raindrop gray-box fix
 ```
 
-*(Don't have GPTK 4.0 beta 4 / ARM64 Wine yet? `./presets/16gb-m5/launch-16gb.sh` works as a Rosetta 2 fallback, also defaulting to `3× FG`.)*
+*(Don't have GPTK 4.0 beta 4 / ARM64 Wine yet? `./presets/16gb-m5/launch-16gb.sh` works as a Rosetta 2 fallback, also defaulting to `2× FG`.)*
 
-### What's in ViceMac (vs upstream WinMac `v0.1.21`)
+### What's in ViceMac (vs upstream WinMac `v0.1.22`)
 
-- **ViceMac branding across the front end:** game window title (`ViceMac v...`), launcher banners, and `settings.example.ini` (required GPL-3.0 credits kept in `README.md` and `NOTICE`).
-- **3× MetalFX Frame Generation ON by default (`--fg3`, `FG_OWN=0`, `FG_FLOW_DIV=2`):** smooth high-FPS playback with cleaner driving cars (eliminates quarter-res optical flow double-car-rear ghosting). Always labeled clearly as **3× FG** (`native base × 3`); pass `--no-fg` for pure native FPS.
+- **Merged `WinMac v0.1.22` (`9628ba74`):**
+  - **7 zero-loss CPU shortcuts (`cb1d1683`):** `WINMAC_SLEEP_PLAIN=1`, `WINMAC_TASK_YIELDS=1`, `WINMAC_HIDDEN_CHECK=1`, `WINMAC_BONE_MATRICES=1`, `WINMAC_PATH_TABLE=1`, `WINMAC_MIXER_FILTER=1`, `WINMAC_DETAIL_WITH_INPUT=1`.
+  - **M5 GPU shortcuts (`cb1d1683` + `4731b8f4`):** `WINMAC_METAL_BLIT_SCRATCH=1`, `WINMAC_METAL_AMBIENT_FAST_TRIG=1`, and **`WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=5`** *(keeps `WINMAC_METAL_TWIN_JOIN=0` after local regression)*.
+  - **`#876`:** removes **ghosting of walls & poles on the sides while driving** in generated frames (`fg-settle-source.h`).
+  - **`#893` (`WINMAC_MTL4_ALIAS_BEFORE=1`):** stops **far trees from blinking**.
+  - **`#899`:** fixes cleaned `3×`/`4×` FG at small 16:10 render sizes.
+  - **`#888` (`--skip-intro`):** optional opening movie skip.
+- **ViceMac branding across the front end:** gradient `banner.svg`, colored Terminal header, `ViceMac • Shader pack` splash, and `ViceMac v0.1.22` window title (required GPL-3.0 credits kept in `README.md` and `NOTICE`).
+- **Low-latency `2×` MetalFX FG default (`FG_OWN=0`, `FG_FLOW_DIV=2`, `--fg3` opt-in):** avoids town GPU overload (`3× FG` + 3K screen recording hit `20.7` base / `48.2 ms` delay in `150246.log`, while `2× FG` held `~34` base / `68–72 FG` / `~29 ms`).
 - **Native ARM64 Wine 12 + Apple `CrossArchitecture.framework` + ARM64EC launcher (`presets/16gb-m5/launch-arm64.sh`)** — removes Rosetta 2 from Wine/bridge (`call_ns: 60 → 27 ns`, **`+3.28` overall / `+2.41` city / `+4.46` highway native FPS**, swap `607 → 360 MiB`, `19×` fewer `<24 FPS` dips). Includes `presets/16gb-m5/ViceHook.example.ini` (`[textures] storage_hook=0` fixes ARM64EC `dstorage::open_file` MinHook crash when running `--mods`).
 - **Measured M5 native-FPS & visual upgrades:**
   - **`WINMAC_LIST_PRIORITY=1`** (`Silica 0.3.5` `238b202`, raises only recording threads `9 → 14` on Wine; `+4.61 FPS` Rosetta overall, `+4.29` city).
@@ -160,7 +168,7 @@ Once setup finishes, open **Play** and choose how the game should run. One of th
    ```
 3. **Open WinMac.app** in the WinMac folder. Choose your own game’s `.exe` outside the repository, review the launch options and click **Play game**. If the executable is in a subfolder, select the main game folder under **Setup**. Skip to step 5 for the first start.
 
-   Already set up? Double-click **Build Launcher.command** in Finder to build or update the app by itself. Keep the app beside `setup.sh`. You can drag it to the Dock. It saves your choices locally, passes the game folder directly to Wine and leaves `winmac.toml` alone. **Default** follows the launch scripts and game settings. **All switches** explains every switch of the scripts and guides. **Log** shows recent output and a copyable command. Turn on the log under **Settings → While you play** to keep the full log in `bench-logs/`.
+   Already set up? Double-click **Build Launcher.command** in Finder to build or update the app by itself. Keep the app beside `setup.sh`. You can drag it to the Dock. It saves your choices locally, passes the game folder directly to Wine and leaves `winmac.toml` alone. **Default** follows the launch scripts and game settings. **All switches** explains every switch of the scripts and guides. **Log** shows recent output and a copyable command. Turn on the log under **Settings → Game** to keep the full log in `bench-logs/`.
 
    **For command-line play**, setup makes `winmac.toml` from `winmac.example.toml`: set `game_dir` in it to your game folder (outside this repository). `tools/macos/winmac.sh config` shows what was read.
    The patches WinMac places in the title's code (the streaming pager, mip streaming, the recording threads, the lookup guard and others) take their offsets from tables built in for the supported build; every patch compares the bytes it replaces first, so another build is left as it is. A **title profile** (a TOML file of those offsets, `crates/winmac-core/src/profile.rs`) takes their place where it has a section, You need none to play. Name one with `title_profile` in `winmac.toml` (or `WINMAC_TITLE_PROFILE`), or put it in `<data_dir>/profiles/`; the start-up line `title profile` says whether it was found and matches your executable, and each patch's line says `from the profile` or `built in`.
@@ -218,6 +226,7 @@ Everything below has a working default; change it only if your Mac or your taste
 | What | How | Default |
 |---|---|---|
 | **Settings menu over the game** | **F10** (fn+F10 on a Mac keyboard), or a pad's **View + Menu** together | on (`WINMAC_SETTINGS_MENU=0` turns it off) |
+| **Skip intro** | **WinMac.app → Settings → Game → Skip intro**, or `WINMAC_SKIP_INTRO=1` before launch | off |
 | **Ray-traced lighting** | `RAYS=compute` before the launcher: the title's own ray programs. No shader files are needed. See [Lighting modes](#lighting-modes) for every mode, its command and which to choose | off: the stand-in lighting |
 | **Aspect ratio** (native Metal) | **Settings → Aspect ratio** in WinMac.app. Select **Stretch to fill** or set `WINMAC_METAL_ASPECT_16_9=0` to use the whole screen. | Fit 16:9 with black bars where needed |
 | **Render quality** | **Settings → Render quality** or `WINMAC_UPSCALER_MODE=quality` for the game’s original render size | Balanced (58%) |
@@ -329,6 +338,8 @@ Each entry says which Macs it applies to, by chip and Apple GPU family: M1 is fa
 
 Set `WINMAC_VIDEO_ASPECT=1` to centre the startup videos in their original 16:9 shape. The bars are above and below on a 16:10 screen and on the sides on an ultrawide screen. The setting is off by default. Set it to `0` to restore the original stretch.
 
+The [Skip intro](docs/tuning.md#1-pick-a-launcher) option can also skip the opening movie. Tested on Apple family 10 (base M5) only.
+
 ### HUD flicker with HDR10 and frame generation
 
 **Applies to: Apple families 9 and 10 (M3, M4, M5), measured on M5 Pro and M3 Max only.** On the Metal 4 presenter the last HDR10 draw can already contain the HUD. When it moves with the background in generated frames, the HUD flickers. Fixed by default since 26 Dec 2026 (`WINMAC_METALFX_FG_SCENE`, on with HDR). It separates the scene before the HUD blend and checks fast road edges, shadows and windshield reflections against both rendered pictures. It needs extra GPU work and a coverage texture. `WINMAC_METALFX_FG_SCENE=0` goes back. See [tuning](docs/tuning.md#hdr10-with-a-separate-hud).
@@ -377,13 +388,13 @@ The title works out the sun's shadow for every other pixel and copies it to the 
 If you see new GPU errors, crashes at start, flickering or wrong colours, add these switches one group at a time (**WinMac.app:** under **All switches**; **command line:** in front of the launcher) and tell us which group fixed it:
 
 - Freezes of about 4 seconds with FSR 4 (#452): from v0.1.14 FSR 4 is encoded in line on the Metal 4 command queue, which removes the hand-off that stalled (measured on Apple family 10, M5 Pro: 40,499 frames without one; not yet confirmed on the 16 GB Mac it was reported on). If freezes come back, set `WINMAC_METAL4_CMD=0`. On v0.1.13 set `WINMAC_METAL4_CMD=0`, or choose MetalFX temporal.
-- Far trees and buildings blinking for a frame, which came back with these defaults (v0.1.13): fixed in v0.1.14, where indirect compute dispatches go through the clamp again (seen and checked on Apple family 10, M5 Pro, only). On v0.1.13 set `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=0`. The **M4 Max Series X RT** preset still sets it to 1.
+- Far trees and buildings blinking for a frame, which came back with these defaults (v0.1.13): fixed in v0.1.14, where indirect compute dispatches go through the clamp again (seen and checked on Apple family 10, M5 Pro, only). On v0.1.13 set `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=0`. After v0.1.21 Apple family 10 (M5, M6) runs them directly again in another way (`5`), which did not blink in play on an M5 Pro; if you see it, set `0`. The **M4 Max Series X RT** preset still sets it to 1.
 - Black or flickering surfaces after a cutscene or a new area (from 21 Dec 2026 render targets the title gave up are released, so memory no longer climbs across scenes; played on Apple family 10, M5 Pro, only): `WINMAC_METAL_TARGET_EVICT_ANY=0`.
 - Dark specks around tyres, under the bumper or where things touch the ground, with `RAYS=1`: set `WINMAC_CONES_SMOOTH=1`. Applies to: Apple family 10 (M5), measured on an M5 Pro only; untested on other chips.
 - Dark lines or black blocks around overhead wires, or wires drawn in front of things that should hide them (from 21 Dec 2026 power lines are drawn again at full resolution after the upscale, so they are no longer thin and broken; played on Apple family 10, M5 Pro, only): `WINMAC_WIRE_OVERLAY=0`.
 - HDR10 (opt-in from 22 Dec 2026: **WinMac.app → Settings → HDR (HDR10)**, the **HDR** page of the F10 menu, or `WINMAC_HDR=1`; played on Apple family 10, M5 Pro, only): on a screen with HDR headroom the game renders HDR10. Too dark or bright: change **HDR brightness** and **HDR dark areas** on the F10 menu's HDR page while you play ([how](docs/tuning.md#hdr-in-winmacapp-and-in-the-game)). If the picture stops at the start screen (seen once in two launches), turn it off.
 - **macOS 26 only:** the game ends at the start with `0xc0000094` in the log (#484, #516). The Metal 4 pipeline compiler is off by default there now; on v0.1.12 to v0.1.15 set `WINMAC_METAL_MTL4_COMPILER=0`. If it still ends, also try `WINMAC_METALFX_FG=0`. Reported on Apple family 9 (M3 Max, M4) and confirmed by one M4 user; not reproduced on macOS 27.
-- **M3 or M4 (Apple family 9) on v0.1.16:** GPU errors with `iogpu=3` in the log, freezes of the game or the whole Mac (#663). Set `WINMAC_MTL4_ALIAS_VISIBILITY=0 WINMAC_NATIVE_ATOMICS=0 WINMAC_METAL_BUF_HEAP_MB=256`, the values of v0.1.15; later versions set them on this family. One M4 Max had no GPU error with them in 3 minutes; the cause is not known. Far scenery can blink without the first: `WINMAC_WAIT_FOR_CULL=1`.
+- **M3 or M4 (Apple family 9) on v0.1.16:** GPU errors with `iogpu=3` in the log, freezes of the game or the whole Mac (#663). Set `WINMAC_MTL4_ALIAS_VISIBILITY=0 WINMAC_NATIVE_ATOMICS=0 WINMAC_METAL_BUF_HEAP_MB=256`, the values of v0.1.15; later versions set them on this family. One M4 Max had no GPU error with them in 3 minutes; the cause is not known. Far scenery can blink without the first: try `WINMAC_MTL4_ALIAS_VISIBILITY=encoder` (keeps intra-encoder compute alias barriers only; measured on an 18 GB M3 Pro only, 0 GPU errors across 6,744 day-and-night frames and no scenery blinking; not yet tested on M4) or `WINMAC_WAIT_FOR_CULL=1`.
 - **After updating to v0.1.16**, "Prepare all pipelines" fails with `the library has ABI 38 and the caller 41`, or the game starts at a few fps with scrambled or missing parts while it makes thousands of pipelines (every Apple family, #664): quit the game, run `rm -f target/metal*/arm64-unix/winmac_metal.dylib` and then `./setup.sh` in the WinMac folder, and prepare all pipelines again. Later versions repair it by themselves.
 - **M6:** freezes of 4 s again and again with FSR 4 (#517): `WINMAC_METAL_PRESENT_FILTER=linear`. Later versions set it on the M6. Seen on one 16 GB M6.
 - Hair missing, or holes in leaves and fences, on M5 or later: `WINMAC_NATIVE_ATOMICS=0` (from 22 Dec 2026 they are drawn with the GPU's own 64-bit atomics, which ends the freezes of about 0.4 s when a crowd loads in; measured on Apple family 10, M5 Pro, only).
@@ -474,6 +485,7 @@ On some Macs (reported on M3 Max and M4 Max), far trees, forests and buildings v
   ```
 
 - **v0.1.8 and older**, which do not have that switch: use `WINMAC_DRAIN_BEFORE=4fb41636` in the same place. It does the same thing.
+- **To try instead, without the wait for the GPU:** `WINMAC_MTL4_ALIAS_VISIBILITY=0 WINMAC_MTL4_ALIAS_BEFORE=1` in the same place. Measured on one M3 and one M5 Max only ([what it does](docs/tuning.md)).
 
 What it costs: nothing measurable on an M3 Max (24.1 fps with it, 21 to 26 fps without). On a 24 GB M5 Pro with hardware rays, FSR 4 and frame generation at 1920x1080, it took the game from 25.1 fps to between 20.7 and 22.1 fps. If you do not see the blinking, leave it off.
 

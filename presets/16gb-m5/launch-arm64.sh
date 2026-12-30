@@ -29,7 +29,7 @@ MOD_PLUGINS_LINK="$REPO/target/arm64ec-pc-windows-msvc/mods"
 
 WINMAC_MODS="${WINMAC_MODS:-0}"
 VICEMAC_FORCE_FG="${VICEMAC_FORCE_FG:-on}"
-export WINMAC_METALFX_FG_FACTOR="${WINMAC_METALFX_FG_FACTOR:-3}"
+export WINMAC_METALFX_FG_FACTOR="${WINMAC_METALFX_FG_FACTOR:-2}"
 TEST_SECONDS=0
 SKIP_QUIT_APPS=0
 PREWARM_MODE="${WINMAC_PREWARM:-auto}"
@@ -41,6 +41,7 @@ while [ $# -gt 0 ]; do
     --test-seconds) TEST_SECONDS="${2:?--test-seconds requires integer seconds}"; shift 2 ;;
     --no-quit-apps) SKIP_QUIT_APPS=1; shift ;;
     --prewarm-recent) PREWARM_MODE="recent"; shift ;;
+    --skip-intro) export WINMAC_SKIP_INTRO=1; shift ;;
     --uncap) export WINMAC_FRAME_RATE=120; shift ;;
     --30fps) export WINMAC_FRAME_RATE=30; shift ;;
     --40fps) export WINMAC_FRAME_RATE=40; shift ;;
@@ -52,11 +53,11 @@ while [ $# -gt 0 ]; do
     --drops) export WINMAC_METALFX_DROPS=1; shift ;;
     --cpu-times) export WINMAC_METAL_CPU_TIMES=1; shift ;;
     -h|--help)
-      echo "ViceMac Usage: $0 [--mods|--no-mods] [--fg3|--fg2|--no-fg] [--30fps|--40fps|--uncap] [--54pct|--58pct] [--drops] [--cpu-times] [--prewarm-recent] [--test-seconds N] [--no-quit-apps]"
+      echo "ViceMac Usage: $0 [--mods|--no-mods] [--fg2|--fg3|--no-fg] [--skip-intro] [--30fps|--40fps|--uncap] [--54pct|--58pct] [--drops] [--cpu-times] [--prewarm-recent] [--test-seconds N] [--no-quit-apps]"
       exit 0
       ;;
     *)
-      echo "ViceMac Usage: $0 [--mods|--no-mods] [--fg3|--fg2|--no-fg] [--30fps|--40fps|--uncap] [--54pct|--58pct] [--drops] [--cpu-times] [--prewarm-recent] [--test-seconds N] [--no-quit-apps]" >&2
+      echo "ViceMac Usage: $0 [--mods|--no-mods] [--fg2|--fg3|--no-fg] [--skip-intro] [--30fps|--40fps|--uncap] [--54pct|--58pct] [--drops] [--cpu-times] [--prewarm-recent] [--test-seconds N] [--no-quit-apps]" >&2
       exit 2
       ;;
   esac
@@ -176,7 +177,20 @@ export WINMAC_DSTORAGE_BATCH="${WINMAC_DSTORAGE_BATCH:-1}"
 export WINMAC_XINPUT_ASYNC="${WINMAC_XINPUT_ASYNC:-1}"
 unset WINMAC_HALVES_LOCAL_FOR
 export WINMAC_WIND_STEPS="${WINMAC_WIND_STEPS:-2}"
-export WINMAC_METAL_DIRECT_INDIRECT_COMPUTE="${WINMAC_METAL_DIRECT_INDIRECT_COMPUTE:-0}"
+# WinMac v0.1.22 M5 defaults: indirect dispatches mode 5, far-tree alias barrier (#893),
+# 7 zero-loss CPU shortcuts, and 2 M5 GPU shortcuts (TWIN_JOIN stays 0 after local regression).
+export WINMAC_METAL_DIRECT_INDIRECT_COMPUTE="${WINMAC_METAL_DIRECT_INDIRECT_COMPUTE:-5}"
+export WINMAC_MTL4_ALIAS_BEFORE="${WINMAC_MTL4_ALIAS_BEFORE:-1}"
+export WINMAC_SLEEP_PLAIN="${WINMAC_SLEEP_PLAIN:-1}"
+export WINMAC_TASK_YIELDS="${WINMAC_TASK_YIELDS:-1}"
+export WINMAC_HIDDEN_CHECK="${WINMAC_HIDDEN_CHECK:-1}"
+export WINMAC_BONE_MATRICES="${WINMAC_BONE_MATRICES:-1}"
+export WINMAC_PATH_TABLE="${WINMAC_PATH_TABLE:-1}"
+export WINMAC_MIXER_FILTER="${WINMAC_MIXER_FILTER:-1}"
+export WINMAC_DETAIL_WITH_INPUT="${WINMAC_DETAIL_WITH_INPUT:-1}"
+export WINMAC_METAL_BLIT_SCRATCH="${WINMAC_METAL_BLIT_SCRATCH:-1}"
+export WINMAC_METAL_AMBIENT_FAST_TRIG="${WINMAC_METAL_AMBIENT_FAST_TRIG:-1}"
+export WINMAC_METAL_TWIN_JOIN="${WINMAC_METAL_TWIN_JOIN:-0}"
 
 # Native MetalFX 4 Frame Interpolator + half-res optical flow (avoids custom fg-own double car-rear ghosting)
 export WINMAC_METALFX_FG_SETTLE="${WINMAC_METALFX_FG_SETTLE:-1}"

@@ -16,7 +16,7 @@ git -C "$REPO" pull --ff-only origin main
 if [ -x "$HOME/Games/launch_gtavi_arm64.sh" ] || [ -f "$HOME/Games/launch_gtavi_arm64.sh" ]; then
   cp "$REPO/presets/16gb-m5/launch-arm64.sh" "$HOME/Games/launch_gtavi_arm64.sh"
   chmod +x "$HOME/Games/launch_gtavi_arm64.sh"
-  echo "[ViceMac] Updated ~/Games/launch_gtavi_arm64.sh (3x FG default)."
+  echo "[ViceMac] Updated ~/Games/launch_gtavi_arm64.sh (2x FG default, --fg3 opt-in)."
 fi
 
 if [ -x "$WINE_ARM64/bin/wine" ]; then
@@ -41,7 +41,8 @@ if [ -x "$WINE_ARM64/bin/wine" ]; then
     echo "[ViceMac] Warning: add [textures] storage_hook=0 to $MODS_DIR/mods/ViceHook.ini (see presets/16gb-m5/ViceHook.example.ini) before using --mods."
   fi
   echo "[ViceMac] Ready! Launch with:"
-  echo "  ./presets/16gb-m5/launch-arm64.sh           # 3x FG default (native base x3)"
+  echo "  ./presets/16gb-m5/launch-arm64.sh           # 2x FG default (low latency)"
+  echo "  ./presets/16gb-m5/launch-arm64.sh --fg3     # 3x FG (open areas)"
   echo "  ./presets/16gb-m5/launch-arm64.sh --mods    # with mods (Kerosene/ViceHook)"
   echo "  ./presets/16gb-m5/launch-arm64.sh --no-fg   # pure native FPS"
 else
@@ -54,6 +55,6 @@ else
     )
   fi
   echo "[ViceMac] For the best FPS, install GPTK 4.0 beta 4 and run ./tools/macos/setup-arm64.sh."
-  echo "[ViceMac] Until then, launch with the Rosetta fallback (3x FG default):"
+  echo "[ViceMac] Until then, launch with the Rosetta fallback (2x FG default):"
   echo "  ./presets/16gb-m5/launch-16gb.sh"
 fi
