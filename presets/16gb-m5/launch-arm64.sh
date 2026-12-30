@@ -180,6 +180,7 @@ export WINMAC_WIND_STEPS="${WINMAC_WIND_STEPS:-2}"
 # WinMac v0.1.22 M5 defaults: indirect dispatches mode 5, far-tree alias barrier (#893),
 # 7 zero-loss CPU shortcuts, and 2 M5 GPU shortcuts (TWIN_JOIN stays 0 after local regression).
 export WINMAC_METAL_DIRECT_INDIRECT_COMPUTE="${WINMAC_METAL_DIRECT_INDIRECT_COMPUTE:-5}"
+export WINMAC_MTL4_ALIAS_VISIBILITY="${WINMAC_MTL4_ALIAS_VISIBILITY:-0}"
 export WINMAC_MTL4_ALIAS_BEFORE="${WINMAC_MTL4_ALIAS_BEFORE:-1}"
 export WINMAC_SLEEP_PLAIN="${WINMAC_SLEEP_PLAIN:-1}"
 export WINMAC_TASK_YIELDS="${WINMAC_TASK_YIELDS:-1}"
