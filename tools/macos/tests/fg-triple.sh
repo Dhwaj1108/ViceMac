@@ -106,7 +106,7 @@ int main(void) { @autoreleasepool {
     // Drawn: all three are shown and the set is free again.
     int set = fg3_take();
     WinMacFG3Writes *w = fg3_sets[set].writes;
-    assert(set == 0 && resident == 3);
+    assert(set == 0 && resident == 4);
     fg3_writes(w); fg3_writes(w); fg3_submit(set, 2, ev, 1, 5, dt, 1, NO);
     fg3_written(w, NO); fg3_written(w, NO); ev.signaledValue = 1;
     idle(); assert(layer->asked == 3);
@@ -116,9 +116,9 @@ int main(void) { @autoreleasepool {
     set = fg3_take(); w = fg3_sets[set].writes;
     id<MTLTexture> before = fg3_sets[set].tex[0];
     fg3_writes(w); fg3_submit(set, 2, ev, 2, 5, dt, 2, NO); ev.signaledValue = 2;
-    idle(); assert(!layer->asked && !fg3_sets[set].tex[0] && resident == 3);
-    assert(fg3_take() == set && fg3_sets[set].tex[0] != before && resident == 6);
-    fg3_written(w, NO); assert(resident == 3); // (a late write is over: now they go)
+    idle(); assert(!layer->asked && !fg3_sets[set].tex[0] && resident == 4);
+    assert(fg3_take() == set && fg3_sets[set].tex[0] != before && resident == 8);
+    fg3_written(w, NO); assert(resident == 4); // (a late write is over: now they go)
     fg3_written(fg3_sets[set].writes, NO); fg3_give_up(set); assert(fg3_sets[set].tex[0]); // nothing was written: kept
     // Never done at all, and a write that failed: not shown either.
     set = fg3_take(); w = fg3_sets[set].writes;

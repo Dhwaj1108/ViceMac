@@ -54,7 +54,7 @@ static id<MTLTexture> fg_project_plane(id<MTLDevice> d, id<MTLTexture> src)
     return [d newTextureWithDescriptor:desc];
 }
 
-static BOOL fg_project_thirds(void)
+static __attribute__((unused)) BOOL fg_project_thirds(void)
 {
     return fg_settle_mode() != 0 && fg_settle_third_pso[0] && fg_settle_third_pso[1] && !fg_settle_third_failed;
 }

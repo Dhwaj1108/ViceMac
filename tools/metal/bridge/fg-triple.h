@@ -3,10 +3,11 @@
 // interpolator has no time to choose, it makes the middle one only, so where the settle step cannot run one picture is
 // made as without the switch.
 //
-// A layer has three drawables at most, and one of them is on the screen. A frame that shows three pictures can therefore
-// not take its drawables before the first of them is shown, and the presenting thread must not wait for that. So the three
-// pictures are drawn into textures of our own, and a thread copies each one to a drawable and gives it the time it is due
-// (fg-triple-clock.h). presentAfterMinimumDuration is no use here: it rounds each wait up to the display's next step.
+// A layer has three drawables at most, and one of them is on the screen. A frame that shows three or four pictures can
+// therefore not take its drawables before the first of them is shown, and the presenting thread must not wait for that.
+// So the pictures are drawn into textures of our own, and a thread copies each one to a drawable and paces it with
+// afterMinimumDuration snapped to 120 Hz steps (WINMAC_FG3_AT_TIME=1 restores presentDrawable:atTime:due[i], which
+// can trigger macOS 27 Direct-to-Display purple-line scanout artifacts on ProMotion displays).
 //
 // Included by tools/macos/metal-bridge.sh before present().
 #pragma once
@@ -101,6 +102,16 @@ static int fg_factor_now(void)
 static void fg_set_factor(int f)
 {
     atomic_store_explicit(&fg_factor_live, (f >= 2 && f <= 4) ? f : 0, memory_order_relaxed);
+}
+
+static int fg3_at_time(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("WINMAC_FG3_AT_TIME");
+        v = (e && e[0] == '1') ? 1 : 0;
+    }
+    return v;
 }
 
 static int fg3_on(void)
@@ -297,7 +308,17 @@ static void fg3_submit(int set, int made, id<MTLSharedEvent> ev, u64 value, int 
                 }];
                 atomic_fetch_add(&fg3_showing, 1);
                 [d addPresentedHandler:^(id<MTLDrawable> shown) { (void)shown; atomic_fetch_sub(&fg3_showing, 1); }];
-                [cb presentDrawable:d atTime:due[i]];
+                if (fg3_at_time()) {
+                    [cb presentDrawable:d atTime:due[i]];
+                } else {
+                    const double tick = 1.0 / 120.0;
+                    double raw = (dt > 0.004 && dt < 0.125 ? dt : (1.0 / 30.0)) / count;
+                    int ticks = (int)floor(raw / tick);
+                    if (ticks < 1) ticks = 1;
+                    if (ticks > 4) ticks = 4;
+                    // Stay 1 ms below the exact refresh multiple so jitter does not round up a full vsync step.
+                    [cb presentDrawable:d afterMinimumDuration:ticks * tick - 0.001];
+                }
                 [cb commit];
                 os_unfair_lock_unlock(&fg3_hand);
                 handed = real;
