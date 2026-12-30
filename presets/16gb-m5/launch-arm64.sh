@@ -146,14 +146,14 @@ export WINMAC_RAY_SKIP="${WINMAC_RAY_SKIP:-resolve,activate,shadow}"
 export WINMAC_KEYS="${WINMAC_KEYS:-menu:Enter}"
 export WINMAC_DISPATCH_CLAMPS="${WINMAC_DISPATCH_CLAMPS:-1}"
 export WINMAC_AMBIENT="${WINMAC_AMBIENT:-estimate}"
-# Lift crushed blacks under bridges, buildings, car sides, and camera-facing signs (0 GPU cost):
-# engine defaults (FLOOR=0.28, MIX=0.2,1.2,0.2,2.5, REFLECT_FLOOR=0.15, SHADE=1.0) starved faces away from the sun.
-export WINMAC_AMBIENT_FLOOR="${WINMAC_AMBIENT_FLOOR:-0.55}"
+# Lift crushed blacks under bridges, porch roofs, car sides, and camera-facing signs (0 GPU cost):
+# tuned from 011913 screenshots (RUSTY ANCHOR fixed; porch chairs & sign backs lifted further without washing out sun).
+export WINMAC_AMBIENT_FLOOR="${WINMAC_AMBIENT_FLOOR:-0.85}"
 export WINMAC_AMBIENT_SKY="${WINMAC_AMBIENT_SKY:-0.36,0.01,0.4}"
 export WINMAC_AMBIENT_MIX="${WINMAC_AMBIENT_MIX:-0.45,0.65,0.50,2.5}"
-export WINMAC_AMBIENT_SHADE="${WINMAC_AMBIENT_SHADE:-0.65,0.6,0.1,0.45}"
+export WINMAC_AMBIENT_SHADE="${WINMAC_AMBIENT_SHADE:-0.35,0.6,0.1,0.45}"
 export WINMAC_AMBIENT_REFLECT="${WINMAC_AMBIENT_REFLECT:-0.80}"
-export WINMAC_AMBIENT_REFLECT_FLOOR="${WINMAC_AMBIENT_REFLECT_FLOOR:-0.30}"
+export WINMAC_AMBIENT_REFLECT_FLOOR="${WINMAC_AMBIENT_REFLECT_FLOOR:-0.40}"
 export WINMAC_ALPHA_LIGHT="${WINMAC_ALPHA_LIGHT:-0}"
 export WINMAC_METAL_F16_RNE="${WINMAC_METAL_F16_RNE:-0}"
 export WINMAC_METAL_SINGLE_CLAMP="${WINMAC_METAL_SINGLE_CLAMP:-1}"
