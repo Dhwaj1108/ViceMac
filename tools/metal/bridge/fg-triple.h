@@ -344,6 +344,9 @@ static void fg3_submit(int set, int made, id<MTLSharedEvent> ev, u64 value, int 
                 [d addPresentedHandler:^(id<MTLDrawable> shown) { (void)shown; atomic_fetch_sub(&fg3_showing, 1); }];
                 if (fg3_at_time()) {
                     [cb presentDrawable:d atTime:due[i]];
+                } else if (i == 0) {
+                    // Show the first frame of the batch on the next vsync immediately instead of adding an extra wait.
+                    [cb presentDrawable:d];
                 } else {
                     const double tick = 1.0 / 120.0;
                     double raw = (dt > 0.004 && dt < 0.125 ? dt : (1.0 / 30.0)) / count;
