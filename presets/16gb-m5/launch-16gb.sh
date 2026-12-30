@@ -1,5 +1,5 @@
 #!/bin/bash
-# Portable 16 GB Apple Silicon (M5) balanced 30 FPS launcher for this WinMac fork.
+# ViceMac — Rosetta 2 Fallback Launcher (16 GB Apple Silicon / M5)
 # Features:
 #   - Locked 30 FPS target, 1080p @ 50% internal via FSR 4.1.2 Lite-RG (or MetalFX temporal fallback)
 #   - SDR default (WINMAC_HDR=0) to avoid blown-out sky/clouds on low EDR headroom; pass --hdr for fixed HDR10 (#596)
@@ -127,7 +127,7 @@ export WINMAC_WIND_STEPS="${WINMAC_WIND_STEPS:-2}"
 export WINMAC_METAL_DIRECT_INDIRECT_COMPUTE="${WINMAC_METAL_DIRECT_INDIRECT_COMPUTE:-0}"
 export WINMAC_TEXTURE_WORKERS="${WINMAC_TEXTURE_WORKERS:-4}"
 export WINMAC_METALFX_FG_SETTLE="${WINMAC_METALFX_FG_SETTLE:-1}"
-export WINMAC_METALFX_FG_FLOW_DIV="${WINMAC_METALFX_FG_FLOW_DIV:-4}"
+export WINMAC_METALFX_FG_FLOW_DIV="${WINMAC_METALFX_FG_FLOW_DIV:-2}"
 export WINMAC_MTL4_PRESENT_WHEN_DONE="${WINMAC_MTL4_PRESENT_WHEN_DONE:-1}"
 export WINMAC_AUDIO_PATIENCE_MS="${WINMAC_AUDIO_PATIENCE_MS:-1000}"
 export WINMAC_FSR4_PREPARE="${WINMAC_FSR4_PREPARE:-1}"
@@ -149,8 +149,10 @@ export WINMAC_LIST_PRIORITY="${WINMAC_LIST_PRIORITY:-1}"
 export WINMAC_METAL_LAZY_STEP_MB="${WINMAC_METAL_LAZY_STEP_MB:-4}"
 export WINMAC_WATCH_QUIET="${WINMAC_WATCH_QUIET:-1}"
 export WINMAC_PIN_TABLES="${WINMAC_PIN_TABLES:-1}"
-export WINMAC_METALFX_FG_OWN="${WINMAC_METALFX_FG_OWN:-1}"
-export WINMAC_METALFX_FG_ALONE="${WINMAC_METALFX_FG_ALONE:-1}"
+export WINMAC_METALFX_FG_OWN="${WINMAC_METALFX_FG_OWN:-0}"
+export WINMAC_METALFX_FG_ALONE="${WINMAC_METALFX_FG_ALONE:-0}"
+export WINMAC_METALFX_FG_FACTOR="${WINMAC_METALFX_FG_FACTOR:-3}"
+VICEMAC_FORCE_FG="${VICEMAC_FORCE_FG:-on}"
 if [ -n "${WINMAC_METAL_VIEW_USAGE:-}" ]; then export WINMAC_METAL_VIEW_USAGE; fi
 
 # Controls
@@ -171,6 +173,10 @@ while [ $# -gt 0 ]; do
     --low-preset) export WINMAC_GRAPHICS_PRESET=low; shift ;;
     --compress) export WINMAC_METAL_VIEW_USAGE=3; shift ;;
     --halves-fast) export WINMAC_HALVES_LOCAL_FOR=known; shift ;;
+    --fg3) export WINMAC_METALFX_FG_FACTOR=3 WINMAC_METALFX_FG_OWN=0 WINMAC_METALFX_FG_ALONE=0; VICEMAC_FORCE_FG=on; shift ;;
+    --fg2) export WINMAC_METALFX_FG_FACTOR=2 WINMAC_METALFX_FG_OWN=0 WINMAC_METALFX_FG_ALONE=0; VICEMAC_FORCE_FG=on; shift ;;
+    --no-fg) VICEMAC_FORCE_FG=off; shift ;;
+    --fg-own) export WINMAC_METALFX_FG_OWN=1 WINMAC_METALFX_FG_ALONE=1; VICEMAC_FORCE_FG=on; shift ;;
     --mfx-fg) export WINMAC_METALFX_FG_OWN=0 WINMAC_METALFX_FG_ALONE=0; shift ;;
     --fg-ab) export WINMAC_METALFX_FG_OWN=ab WINMAC_METALFX_FG_ALONE=0; shift ;;
     --direct-tex) export WINMAC_DIRECT_TEXTURES=1; shift ;;
@@ -182,6 +188,46 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+SETTINGS_INI="$HOME/Library/Application Support/WinMac/Saves/7952987A/settings.ini"
+mkdir -p "$(dirname "$SETTINGS_INI")"
+if [ ! -f "$SETTINGS_INI" ]; then
+  cat > "$SETTINGS_INI" <<EOF
+upscaler = temporal
+frame_generation = $VICEMAC_FORCE_FG
+frame_generation_cleanup = on
+present_filter = default
+frame_rate = 120
+hdr = off
+frame_counter = on
+EOF
+else
+  python3 - "$SETTINGS_INI" "$VICEMAC_FORCE_FG" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+fg = sys.argv[2]
+txt = p.read_text()
+def set_key(s, k, v):
+    pat = rf"(?m)^\s*{re.escape(k)}\s*=.*$"
+    rep = f"{k} = {v}"
+    return re.sub(pat, rep, s) if re.search(pat, s) else s + f"\n{rep}\n"
+txt = set_key(txt, "upscaler", "temporal")
+txt = set_key(txt, "present_filter", "default")
+txt = set_key(txt, "frame_counter", "on")
+txt = set_key(txt, "frame_generation", fg)
+txt = set_key(txt, "frame_generation_cleanup", "on")
+p.write_text(txt)
+PY
+fi
+
+export WINMAC_METALFX_FG=0
+export WINMAC_METALFX_FG_EXPLICIT=1
+if [ "$VICEMAC_FORCE_FG" = "on" ]; then
+  export WINMAC_METALFX_FG=1
+  export WINMAC_METALFX_FG_CLEAN=1
+  export WINMAC_METALFX_FG_CLEAN_EXPLICIT=1
+fi
 export WINMAC_GAME_EXE="$GAME_EXE"
-echo "[16GB-M5] Preset=$WINMAC_GRAPHICS_PRESET HDR=$WINMAC_HDR FSR4=$WINMAC_FSR4(${WINMAC_FSR4_MODE:-off}) Crowd=$WINMAC_CROWD_DENSITY Traffic=$WINMAC_TRAFFIC_DENSITY Draw=$WINMAC_DRAW_SCALE"
+_fg_label="OFF (native)"
+[ "$VICEMAC_FORCE_FG" = "on" ] && _fg_label="${WINMAC_METALFX_FG_FACTOR}x FG"
+echo "[ViceMac Rosetta] FG=$_fg_label Preset=$WINMAC_GRAPHICS_PRESET HDR=$WINMAC_HDR FSR4=$WINMAC_FSR4(${WINMAC_FSR4_MODE:-off}) Crowd=$WINMAC_CROWD_DENSITY Traffic=$WINMAC_TRAFFIC_DENSITY Draw=$WINMAC_DRAW_SCALE"
 exec "$REPO/tools/macos/play-logged.sh"

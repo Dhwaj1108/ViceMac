@@ -1,12 +1,20 @@
 #!/bin/bash
-# Native ARM64 Wine 12 + Apple CrossArchitecture.framework + ARM64EC WinMac Launcher (16 GB M5)
+# ViceMac — Native ARM64 Launcher (16 GB Apple Silicon / M5)
 # Copy to ~/Games/launch_gtavi_arm64.sh or run directly from the repo checkout.
-# Keeps Rosetta ~/Games/launch_gtavi.sh untouched as an instant fallback.
+# Keeps Rosetta fallback launcher (presets/16gb-m5/launch-16gb.sh) intact.
 
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-REPO="${WINMAC_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd -P)}"
+if [ -n "${WINMAC_REPO:-}" ]; then
+  REPO="$WINMAC_REPO"
+elif [ -f "$SCRIPT_DIR/../../Cargo.toml" ]; then
+  REPO="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
+elif [ -d "$HOME/Dev/ViceMac" ]; then
+  REPO="$HOME/Dev/ViceMac"
+else
+  REPO="$HOME/Dev/WinMac"
+fi
 GAME_DIR="${WINMAC_GAME_DIR:-$HOME/Games/GTAVI}"
 GAME_EXE="${WINMAC_GAME_EXE:-$GAME_DIR/game_scarlett_master.exe}"
 WINE_DIR="${WINMAC_WINE_ARM64_DIR:-$HOME/Library/Caches/winmac-macos-arm64/target/wine-arm64}"
@@ -20,6 +28,8 @@ MOD_BIN_LINK="$REPO/target/arm64ec-pc-windows-msvc/release/xinput1_4.dll"
 MOD_PLUGINS_LINK="$REPO/target/arm64ec-pc-windows-msvc/mods"
 
 WINMAC_MODS="${WINMAC_MODS:-0}"
+VICEMAC_FORCE_FG="${VICEMAC_FORCE_FG:-on}"
+export WINMAC_METALFX_FG_FACTOR="${WINMAC_METALFX_FG_FACTOR:-3}"
 TEST_SECONDS=0
 SKIP_QUIT_APPS=0
 PREWARM_MODE="${WINMAC_PREWARM:-auto}"
@@ -36,15 +46,17 @@ while [ $# -gt 0 ]; do
     --40fps) export WINMAC_FRAME_RATE=40; shift ;;
     --54pct) export WINMAC_UPSCALER_MODE="54%"; shift ;;
     --58pct) export WINMAC_UPSCALER_MODE="58%"; shift ;;
-    --fg3) export WINMAC_METALFX_FG_FACTOR=3; shift ;;
+    --fg3) export WINMAC_METALFX_FG_FACTOR=3; VICEMAC_FORCE_FG=on; shift ;;
+    --fg2) export WINMAC_METALFX_FG_FACTOR=2; VICEMAC_FORCE_FG=on; shift ;;
+    --no-fg) VICEMAC_FORCE_FG=off; shift ;;
     --drops) export WINMAC_METALFX_DROPS=1; shift ;;
     --cpu-times) export WINMAC_METAL_CPU_TIMES=1; shift ;;
     -h|--help)
-      echo "Usage: $0 [--mods|--no-mods] [--30fps|--40fps|--uncap] [--54pct|--58pct] [--fg3] [--drops] [--cpu-times] [--prewarm-recent] [--test-seconds N] [--no-quit-apps]"
+      echo "ViceMac Usage: $0 [--mods|--no-mods] [--fg3|--fg2|--no-fg] [--30fps|--40fps|--uncap] [--54pct|--58pct] [--drops] [--cpu-times] [--prewarm-recent] [--test-seconds N] [--no-quit-apps]"
       exit 0
       ;;
     *)
-      echo "Usage: $0 [--mods|--no-mods] [--30fps|--40fps|--uncap] [--54pct|--58pct] [--fg3] [--drops] [--cpu-times] [--prewarm-recent] [--test-seconds N] [--no-quit-apps]" >&2
+      echo "ViceMac Usage: $0 [--mods|--no-mods] [--fg3|--fg2|--no-fg] [--30fps|--40fps|--uncap] [--54pct|--58pct] [--drops] [--cpu-times] [--prewarm-recent] [--test-seconds N] [--no-quit-apps]" >&2
       exit 2
       ;;
   esac
@@ -74,13 +86,23 @@ export WINMAC_GRAPHICS_PRESET="${WINMAC_GRAPHICS_PRESET:-low}"
 export WINMAC_DRAW_SCALE="${WINMAC_DRAW_SCALE:-0.50}"
 export WINMAC_CROWD_DENSITY="${WINMAC_CROWD_DENSITY:-0.60}"
 export WINMAC_TRAFFIC_DENSITY="${WINMAC_TRAFFIC_DENSITY:-0.60}"
-export WINMAC_FRAME_RATE="${WINMAC_FRAME_RATE:-30}"
+export WINMAC_FRAME_RATE="${WINMAC_FRAME_RATE:-120}"
 export WINMAC_HDR="${WINMAC_HDR:-0}"
 export WINMAC_METAL_RETINA="${WINMAC_METAL_RETINA:-1}"
 export WINMAC_METAL_PRESENT_FILTER="${WINMAC_METAL_PRESENT_FILTER:-edge}"
 export WINMAC_UPSCALER_MODE="${WINMAC_UPSCALER_MODE:-50%}"
 export WINMAC_METALFX_SHARPNESS="${WINMAC_METALFX_SHARPNESS:-0.90}"
-export WINMAC_METALFX_FG="${WINMAC_METALFX_FG:-0}"
+export WINMAC_METALFX_FG="${WINMAC_METALFX_FG:-1}"
+export WINMAC_METALFX_FG_CLEAN="${WINMAC_METALFX_FG_CLEAN:-1}"
+if [ "$VICEMAC_FORCE_FG" = "on" ]; then
+  export WINMAC_METALFX_FG=1
+  export WINMAC_METALFX_FG_EXPLICIT=1
+  export WINMAC_METALFX_FG_CLEAN=1
+  export WINMAC_METALFX_FG_CLEAN_EXPLICIT=1
+else
+  export WINMAC_METALFX_FG=0
+  export WINMAC_METALFX_FG_EXPLICIT=1
+fi
 export WINMAC_FSR4="${WINMAC_FSR4:-0}"
 export WINMAC_FIDELITYFX_METALFX="${WINMAC_FIDELITYFX_METALFX:-temporal}"
 export WINMAC_APPLE9_MAX="${WINMAC_APPLE9_MAX:-1}"
@@ -192,12 +214,12 @@ if [ -z "${WINMAC_SHADER_REPLACE+x}" ]; then
   [ -n "$_shader_list" ] && export WINMAC_SHADER_REPLACE="$_shader_list"
 fi
 
-# Ensure settings.ini always uses MetalFX temporal upscaler (avoids blurry single-frame spatial fallback).
+# Ensure settings.ini always uses MetalFX temporal upscaler and ViceMac default 3x FG (unless --no-fg is passed).
 mkdir -p "$(dirname "$SETTINGS_INI")"
 if [ ! -f "$SETTINGS_INI" ]; then
   cat > "$SETTINGS_INI" <<EOF
 upscaler = temporal
-frame_generation = off
+frame_generation = $VICEMAC_FORCE_FG
 frame_generation_cleanup = on
 present_filter = default
 frame_rate = $WINMAC_FRAME_RATE
@@ -205,9 +227,10 @@ hdr = off
 frame_counter = on
 EOF
 else
-  python3 - "$SETTINGS_INI" <<'PY'
+  python3 - "$SETTINGS_INI" "$VICEMAC_FORCE_FG" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
+fg = sys.argv[2]
 txt = p.read_text()
 def set_key(s, k, v):
     pat = rf"(?m)^\s*{re.escape(k)}\s*=.*$"
@@ -216,6 +239,8 @@ def set_key(s, k, v):
 txt = set_key(txt, "upscaler", "temporal")
 txt = set_key(txt, "present_filter", "default")
 txt = set_key(txt, "frame_counter", "on")
+txt = set_key(txt, "frame_generation", fg)
+txt = set_key(txt, "frame_generation_cleanup", "on")
 p.write_text(txt)
 PY
 fi
@@ -249,7 +274,7 @@ configure_mods() {
     [ -f "$MODS_DIR/mods/ViceHook.dll" ] || { echo "Error: missing ViceHook.dll at $MODS_DIR/mods/ViceHook.dll" >&2; exit 1; }
     [ -f "$MODS_DIR/mods/Kerosene.asi" ] || { echo "Error: missing Kerosene.asi at $MODS_DIR/mods/Kerosene.asi" >&2; exit 1; }
     if [ ! -f "$MODS_DIR/mods/ViceHook.ini" ]; then
-      echo "[ARM64] Note: create $MODS_DIR/mods/ViceHook.ini with [textures] storage_hook=0 (see presets/16gb-m5/ViceHook.example.ini) to avoid ARM64EC OpenFile detour crash." >&2
+      echo "[ViceMac] Note: create $MODS_DIR/mods/ViceHook.ini with [textures] storage_hook=0 (see presets/16gb-m5/ViceHook.example.ini) to avoid ARM64EC OpenFile detour crash." >&2
     fi
     mkdir -p "$(dirname "$MOD_BIN_LINK")"
     ln -sfn "$MODS_DIR/bin/xinput1_4.dll" "$MOD_BIN_LINK"
@@ -274,7 +299,7 @@ stop_game_cleanly() {
 }
 
 if [ "$PREWARM_MODE" = "recent" ]; then
-  echo "[ARM64] Warming recent Metal pipeline archive from seeded cache..."
+  echo "[ViceMac] Warming recent Metal pipeline archive from seeded cache..."
   cd "$REPO" && exec "$REPO/tools/macos/repro-native.sh" "$GAME_EXE"
 fi
 
@@ -289,9 +314,11 @@ log_file="$BENCH_DIR/$tag.log"
 watch_log="$BENCH_DIR/$tag-watchdog.log"
 NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 10)"
 
-echo "[ARM64] Native ARM64 Wine 12 + CrossArchitecture + ARM64EC WinMac"
-echo "[ARM64] FPS cap=$WINMAC_FRAME_RATE Crowd=$WINMAC_CROWD_DENSITY Traffic=$WINMAC_TRAFFIC_DENSITY Draw=$WINMAC_DRAW_SCALE Aniso=$WINMAC_METAL_ANISOTROPY Drops=$WINMAC_METALFX_DROPS Mods=$WINMAC_MODS"
-echo "[ARM64] Log: $log_file"
+_fg_label="OFF (native)"
+[ "$VICEMAC_FORCE_FG" = "on" ] && _fg_label="${WINMAC_METALFX_FG_FACTOR}x FG (native base x${WINMAC_METALFX_FG_FACTOR})"
+echo "[ViceMac] Native ARM64 Launcher (16 GB Apple Silicon)"
+echo "[ViceMac] FG=$_fg_label Cap=$WINMAC_FRAME_RATE Crowd=$WINMAC_CROWD_DENSITY Traffic=$WINMAC_TRAFFIC_DENSITY Draw=$WINMAC_DRAW_SCALE Aniso=$WINMAC_METAL_ANISOTROPY Drops=$WINMAC_METALFX_DROPS Mods=$WINMAC_MODS"
+echo "[ViceMac] Log: $log_file"
 
 (
   cd "$REPO" || exit 1
@@ -311,10 +338,10 @@ while kill -0 "$LAUNCH_PID" 2>/dev/null; do
   swap_now="$(sysctl -n vm.swapusage 2>/dev/null | awk '{ for (i=1;i<=NF;i++) if ($i=="used") { v=$(i+2); u=substr(v,length(v),1); n=substr(v,1,length(v)-1)+0; if (u=="G") printf "%.0f",n*1024; else printf "%.0f",n } }')"
   fps_now="$(perl -pe 's/\e\[[0-9;]*m//g' "$log_file" 2>/dev/null | sed -n 's/.*metal frame summary.* fps=\([0-9.]*\).*/\1/p' | tail -n 1)"
   line="$(date '+%H:%M:%S') t=${elapsed}s sys_cpu=${sys_cpu}% game_cpu=${g_cpu}% therm_limit=${therm_limit} swap=${swap_now:-0}MiB fps=${fps_now:-0}"
-  echo "[ARM64 Watchdog] $line"
+  echo "[ViceMac Watchdog] $line"
   echo "$line" >> "$watch_log"
   if [ "$TEST_SECONDS" -gt 0 ] && [ "$elapsed" -ge "$TEST_SECONDS" ]; then
-    echo "[ARM64 Watchdog] Test window (${TEST_SECONDS}s) done. Stopping..."
+    echo "[ViceMac Watchdog] Test window (${TEST_SECONDS}s) done. Stopping..."
     stop_game_cleanly
     break
   fi

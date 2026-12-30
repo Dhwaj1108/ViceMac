@@ -1,46 +1,70 @@
-# WinMac
+# ViceMac
 
-![WinMac: a program window above the layers WinMac, Wine with D3DMetal, Metal and Apple Silicon](docs/images/banner.svg)
+![ViceMac: native Metal compatibility layer for Apple Silicon Macs](docs/images/banner.svg)
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
-[![Join the WinMac community on Fluxer](https://img.shields.io/badge/Fluxer-join%20the%20community-5865F2)](https://fluxer.gg/z1ZmC3sG)
 
-**WinMac** is a compatibility layer that runs an Xbox Series title on Apple Silicon Macs, from files you supply. The layer is a Windows program that runs under CrossOver Wine (x86-64 code through Rosetta 2). GPU work goes through WinMac's own **native Metal backend** (with the title's own ray-traced lighting, run as compute, or on Metal's ray-tracing hardware with bundled shaders), or through Apple's D3DMetal.
+**ViceMac** is a tuned **16 GB Apple Silicon (M5) compatibility layer and launcher** for running an Xbox Series title you own on macOS — featuring a native **ARM64 + CrossArchitecture** runtime, **sharper visuals** (`16×` anisotropic filtering, MetalFX Temporal, `edge` present filter, `<=1024 BC3` skin fix, SDR default), **more stable frame pacing**, and **3× MetalFX Frame Generation ON by default** (`--fg2` / `--no-fg` supported).
 
-**This repository contains no game files, code or assets.** You need your own copy of the title. WinMac is not affiliated with or endorsed by any developer, publisher or platform holder. See [NOTICE](NOTICE).
+> **Required Credit (GPL-3.0 §7b):**
+> ```text
+> Contains code from WinMac by sahib453 and the WinMac contributors
+> https://github.com/sahib453/WinMac
+> ```
+> ViceMac is a modified fork of WinMac (tracking upstream **`v0.1.21`**, `1cff14ca`). Internal backend crate/binary/env identifiers remain compatible so upstream crash fixes stay mergeable. **This repository contains no game files, code or assets.** You need your own copy of the title. See [NOTICE](NOTICE).
 
 ---
 
-## M5 Optimization Fork (Dhwaj1108/WinMac)
+## Update to ViceMac (Existing Users)
 
-This fork tracks upstream WinMac **`v0.1.21`** (`1cff14ca` — including `WINMAC_LEAN_SHADERS=1`, `PR #828` `view_pool` leak fix, `WINMAC_FULL_SUN_SHADOWS=1` default on M5/M6, `PR #808` SDR Frame Gen cleanup, `WINMAC_IDLE_TEXTURE_MEMORY=60`, `WINMAC_XMA_QUIET=1`, `WINMAC_UPLOAD_HERE_KB=256`, `WINMAC_METAL_SHADOW_WATCH=1`, and `WINMAC_METAL_VIEW_POOL=1`) plus:
+Already have an earlier checkout? Run the one-command updater (keeps your saves, shader cache, and game files safe):
 
-- **Native ARM64 Wine 12 + Apple `CrossArchitecture.framework` + ARM64EC launcher (`presets/16gb-m5/launch-arm64.sh`)** — removes Rosetta 2 from Wine/WinMac/Metal bridge (`call_ns: 60 → 27 ns`, **`+3.28` overall / `+2.41` city / `+4.46` highway native FPS**, swap `607 → 360 MiB`, `19×` fewer `<24 FPS` dips). Includes `presets/16gb-m5/ViceHook.example.ini` (`[textures] storage_hook=0` fixes ARM64EC `dstorage::open_file` MinHook crash when running `--mods`).
+```bash
+./presets/16gb-m5/update.sh
+```
+
+Then launch ViceMac (now defaults to **3× MetalFX Frame Generation**):
+
+```bash
+./presets/16gb-m5/launch-arm64.sh           # Recommended: Native ARM64 + 3x FG
+./presets/16gb-m5/launch-arm64.sh --mods    # With mods (requires ViceHook.ini storage_hook=0)
+./presets/16gb-m5/launch-arm64.sh --fg2     # 2x Frame Generation
+./presets/16gb-m5/launch-arm64.sh --no-fg   # Pure native FPS (no synthetic frames)
+./presets/16gb-m5/launch-arm64.sh --drops   # Opt-in raindrop gray-box fix
+```
+
+*(Don't have GPTK 4.0 beta 4 / ARM64 Wine yet? `./presets/16gb-m5/launch-16gb.sh` works as a Rosetta 2 fallback, also defaulting to `3× FG`.)*
+
+### What's in ViceMac (vs upstream WinMac `v0.1.21`)
+
+- **ViceMac branding across the front end:** game window title (`ViceMac v...`), launcher banners, and `settings.example.ini` (required GPL-3.0 credits kept in `README.md` and `NOTICE`).
+- **3× MetalFX Frame Generation ON by default (`--fg3`, `FG_OWN=0`, `FG_FLOW_DIV=2`):** smooth high-FPS playback with cleaner driving cars (eliminates quarter-res optical flow double-car-rear ghosting). Always labeled clearly as **3× FG** (`native base × 3`); pass `--no-fg` for pure native FPS.
+- **Native ARM64 Wine 12 + Apple `CrossArchitecture.framework` + ARM64EC launcher (`presets/16gb-m5/launch-arm64.sh`)** — removes Rosetta 2 from Wine/bridge (`call_ns: 60 → 27 ns`, **`+3.28` overall / `+2.41` city / `+4.46` highway native FPS**, swap `607 → 360 MiB`, `19×` fewer `<24 FPS` dips). Includes `presets/16gb-m5/ViceHook.example.ini` (`[textures] storage_hook=0` fixes ARM64EC `dstorage::open_file` MinHook crash when running `--mods`).
 - **Measured M5 native-FPS & visual upgrades:**
   - **`WINMAC_LIST_PRIORITY=1`** (`Silica 0.3.5` `238b202`, raises only recording threads `9 → 14` on Wine; `+4.61 FPS` Rosetta overall, `+4.29` city).
   - **`WINMAC_EFFECTS_AT_SOURCE=1`** (strips disabled DoF / vignette / dark edges / heat haze at shader source; `+0.85` overall med, `-0.35 ms` city GPU, `0` dips `<24 FPS`).
-  - **`WINMAC_CHARACTER_GRAPH=1`** (fuses main character neural network into 2 GPU jobs; `16,290` fused runs, max diff `0.000004`, city `cpu_gap` `4.19 → 1.50 ms`).
+  - **`WINMAC_CHARACTER_GRAPH=1`** (fuses main character neural network into 2 GPU jobs; up to `65,355` fused runs in 36 min, max diff `0.000004`, city `cpu_gap` `4.19 → 1.50 ms`).
   - **`WINMAC_METAL_ANISOTROPY=16`** (matches `TheHandsomeShr3k/HybridMac` `2026-12-29` M5 default — sharp roads/floors/walls far ahead, zero shader rebuild).
   - **`WINMAC_GRAPHICS_BUDGET_MS=50` / `WINMAC_COMPUTE_BUDGET_MS=50`** (overrides `v0.1.21` PR #350's 250 ms wait; `>=200 ms` spikes fell `40.5% → 1.4%`).
   - **`WINMAC_METALFX_DROPS=1`** (opt-in `--drops`, `tools/metal/bridge/mfx-drops.h` ported from [`TheHandsomeShr3k/HybridMac`](https://github.com/TheHandsomeShr3k/HybridMac), removes raindrop gray boxes under MetalFX temporal).
   - **Edge present filter (`tools/metal/bridge/present-edge.h`, `WINMAC_METAL_PRESENT_FILTER=edge`)** adapted from `Silvex`.
-  - **4 earlier ports from [`Silica01/Silica`](https://github.com/Silica01/Silica)** (GPL-3.0): `WINMAC_METAL_LAZY_STEP_MB=4` (`ef81c10`), `WINMAC_WATCH_QUIET=1` (`ef81c10`), `WINMAC_PIN_TABLES=1` (`ef81c10`), and custom 10-pass `tools/metal/bridge/fg-own.h` (`6362997`, `22bebdb`, `ef81c10`). *(Note: `launch-arm64.sh` defaults `WINMAC_METALFX_FG_OWN=0` + `WINMAC_METALFX_FG_FLOW_DIV=2` for cleaner driving cars under native MetalFX 4 / `fg-settle`, and adds `--fg3` for `WINMAC_METALFX_FG_FACTOR=3`.)*
+  - **4 earlier ports from [`Silica01/Silica`](https://github.com/Silica01/Silica)** (GPL-3.0): `WINMAC_METAL_LAZY_STEP_MB=4` (`ef81c10`), `WINMAC_WATCH_QUIET=1` (`ef81c10`), `WINMAC_PIN_TABLES=1` (`ef81c10`), and custom 10-pass `tools/metal/bridge/fg-own.h` (`6362997`, `22bebdb`, `ef81c10`).
 
 ### Quick Start — 16 GB M5 Presets
 
-Copy the example configs into your WinMac Saves directory and run either the **Native ARM64** launcher (recommended) or the Rosetta fallback:
+Copy the example configs into your Saves directory and run either the **Native ARM64** launcher (recommended) or the Rosetta fallback:
 
 ```bash
 mkdir -p ~/Library/Application\ Support/WinMac/Saves/7952987A
 cp presets/16gb-m5/controls.example.ini ~/Library/Application\ Support/WinMac/Saves/controls.ini
 cp presets/16gb-m5/settings.example.ini ~/Library/Application\ Support/WinMac/Saves/7952987A/settings.ini
 
-# Recommended: Native ARM64 Wine 12 + CrossArchitecture + ARM64EC
-./presets/16gb-m5/launch-arm64.sh        # add --mods, --fg3 (3x FG), --54pct, --58pct, --drops, --30fps, --40fps, or --uncap
+# Recommended: Native ARM64 Wine 12 + CrossArchitecture + ARM64EC (3x FG default)
+./presets/16gb-m5/launch-arm64.sh        # add --mods, --fg2, --no-fg, --54pct, --58pct, --drops, --30fps, --40fps, or --uncap
 # For --mods on ARM64EC, copy presets/16gb-m5/ViceHook.example.ini to <mods>/mods/ViceHook.ini
 
-# Rosetta 2 fallback
-./presets/16gb-m5/launch-16gb.sh         # add --hdr, --mods, --compress, --mfx-fg, --fg-ab, --direct-tex, or --ds-store
+# Rosetta 2 fallback (3x FG default)
+./presets/16gb-m5/launch-16gb.sh         # add --hdr, --mods, --fg2, --no-fg, --fg-own, --compress, --direct-tex, or --ds-store
 ```
 
 ### Measured Benchmarks (16 GB Base MacBook Pro M5, `Crowd 0.60` / `Traffic 0.60`)
@@ -52,6 +76,7 @@ cp presets/16gb-m5/settings.example.ini ~/Library/Application\ Support/WinMac/Sa
 | `gtavi-arm64-20261229-175533.log` | **Native ARM64 + CrossArch** (No FG) | **`30.28`** (`30.96` mean) | **`28.19`** / **`34.23`** | `call_ns=27`, `swap 360/583 MiB`, `97% >= 25 FPS` |
 | `gtavi-arm64-20261229-223429.log` | **ARM64 + `EFFECTS_AT_SOURCE=1`** (`--mods`) | **`31.13`** (`31.55` mean) | `27.90` / `33.34` (peak `38.5`) | `0` dips `<24 FPS`, `gpu -0.35 ms` city |
 | `gtavi-arm64-20261230-110528.log` | **ARM64 + `CHARACTER_GRAPH=1`** (`--mods`) | `30.63` (`31.39` mean) | **`28.09`** / **`33.82`** (`p90 37.89`) | `16,290` fused runs, city `cpu_gap 4.19 → 1.50 ms` |
+| `gtavi-arm64-20261230-121132.log` | **ARM64 + `ANISOTROPY=16`** (36 min, No FG) | **`36.44`** (`36.78` mean) | **`30.26`** / **`37.75`** (max `49.55` open) | `81,880` frames, `65,355` fused runs, `0` errors, flat RAM |
 | `gtavi-arm64-20261229-214126.log` | **ARM64 + `3× FG`** (`FG_FACTOR=3`, low-crowd) | **`103–108.5 FG`** | `34.4–36.2` native base | `600/600` frames, `0` errors, `swap 659 MiB` |
 
 What this preset includes:
