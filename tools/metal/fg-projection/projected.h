@@ -36,7 +36,8 @@ static id<MTLComputePipelineState> fg_settle_third_pso[2]; // the same two for a
 static id<MTLComputePipelineState> fg_around_pso; // its helper, there with it
 static id<MTLBuffer> fg_project_map, fg_project_camera;
 static id<MTLTexture> fg_project_depth, fg_project_motion;
-static id<MTLTexture> fg_project_second; // the second made picture of the next call, with WINMAC_METALFX_FG_FACTOR=3 (mtl4-fx.h)
+static id<MTLTexture> fg_project_second; // the second made picture of the next call, with 3x/4x FG (mtl4-fx.h)
+static id<MTLTexture> fg_project_third;  // the third made picture of the next call, with 4x FG (mtl4-fx.h)
 static BOOL fg_project_failed, fg_project_ready;
 static BOOL fg_project_no_depth; // the last picture's depth was not kept: the settle step does without
 static FGProjectParams fg_project_previous;
@@ -55,15 +56,14 @@ static id<MTLTexture> fg_project_plane(id<MTLDevice> d, id<MTLTexture> src)
 
 static BOOL fg_project_thirds(void)
 {
-    const char *e = getenv("WINMAC_METALFX_FG_FACTOR");
-    return e && !strcmp(e, "3");
+    return fg_settle_mode() != 0 && fg_settle_third_pso[0] && fg_settle_third_pso[1] && !fg_settle_third_failed;
 }
-// The middle picture does not need the two for other times: without them it is made alone.
+// Compile the arbitrary-time settle PSOs once up front so switching 2x/3x/4x live in F10 needs no recompile.
 static void fg_settle_check_thirds(void)
 {
-    if (!fg_project_thirds() || !fg_settle_pso) return;
+    if (!fg_settle_pso) return;
     if (fg_settle_third_pso[0].maxTotalThreadsPerThreadgroup >= 128 && fg_settle_third_pso[1].maxTotalThreadsPerThreadgroup >= 128) return;
-    fprintf(stderr, "winmac_metal: FG factor 3 unavailable: its settle step did not compile, going on with 2\n");
+    fprintf(stderr, "winmac_metal: FG 3x/4x unavailable: its settle step did not compile, going on with 2x\n");
     fg_settle_third_pso[0] = fg_settle_third_pso[1] = nil;
     fg_settle_third_failed = YES;
 }
@@ -414,7 +414,7 @@ static BOOL fg_project_compile(id<MTLDevice> d)
         if (fg_settle_mode()) {
             id<MTLFunction> around = [lib newFunctionWithName:@"wmAround"];
             fg_around_pso = around ? [d newComputePipelineStateWithFunction:around error:&err] : nil;
-            for (int k = 0; k < (fg_project_thirds() ? 4 : 2); k++) {
+            for (int k = 0; k < 4; k++) {
                 bool is_layered = k & 1, third = k > 1;
                 MTLFunctionConstantValues *fc = [MTLFunctionConstantValues new];
                 [fc setConstantValue:&is_layered type:MTLDataTypeBool atIndex:0];

@@ -28,7 +28,7 @@ MOD_BIN_LINK="$REPO/target/arm64ec-pc-windows-msvc/release/xinput1_4.dll"
 MOD_PLUGINS_LINK="$REPO/target/arm64ec-pc-windows-msvc/mods"
 
 WINMAC_MODS="${WINMAC_MODS:-0}"
-VICEMAC_FORCE_FG="${VICEMAC_FORCE_FG:-on}"
+VICEMAC_FORCE_FG="${VICEMAC_FORCE_FG:-}"
 export WINMAC_METALFX_FG_FACTOR="${WINMAC_METALFX_FG_FACTOR:-2}"
 TEST_SECONDS=0
 SKIP_QUIT_APPS=0
@@ -47,17 +47,18 @@ while [ $# -gt 0 ]; do
     --40fps) export WINMAC_FRAME_RATE=40; shift ;;
     --54pct) export WINMAC_UPSCALER_MODE="54%"; shift ;;
     --58pct) export WINMAC_UPSCALER_MODE="58%"; shift ;;
-    --fg3) export WINMAC_METALFX_FG_FACTOR=3; VICEMAC_FORCE_FG=on; shift ;;
-    --fg2) export WINMAC_METALFX_FG_FACTOR=2; VICEMAC_FORCE_FG=on; shift ;;
+    --fg4) export WINMAC_METALFX_FG_FACTOR=4; VICEMAC_FORCE_FG=4x; shift ;;
+    --fg3) export WINMAC_METALFX_FG_FACTOR=3; VICEMAC_FORCE_FG=3x; shift ;;
+    --fg2) export WINMAC_METALFX_FG_FACTOR=2; VICEMAC_FORCE_FG=2x; shift ;;
     --no-fg) VICEMAC_FORCE_FG=off; shift ;;
     --drops) export WINMAC_METALFX_DROPS=1; shift ;;
     --cpu-times) export WINMAC_METAL_CPU_TIMES=1; shift ;;
     -h|--help)
-      echo "ViceMac Usage: $0 [--mods|--no-mods] [--fg2|--fg3|--no-fg] [--skip-intro] [--30fps|--40fps|--uncap] [--54pct|--58pct] [--drops] [--cpu-times] [--prewarm-recent] [--test-seconds N] [--no-quit-apps]"
+      echo "ViceMac Usage: $0 [--mods|--no-mods] [--fg2|--fg3|--fg4|--no-fg] [--skip-intro] [--30fps|--40fps|--uncap] [--54pct|--58pct] [--drops] [--cpu-times] [--prewarm-recent] [--test-seconds N] [--no-quit-apps]"
       exit 0
       ;;
     *)
-      echo "ViceMac Usage: $0 [--mods|--no-mods] [--fg2|--fg3|--no-fg] [--skip-intro] [--30fps|--40fps|--uncap] [--54pct|--58pct] [--drops] [--cpu-times] [--prewarm-recent] [--test-seconds N] [--no-quit-apps]" >&2
+      echo "ViceMac Usage: $0 [--mods|--no-mods] [--fg2|--fg3|--fg4|--no-fg] [--skip-intro] [--30fps|--40fps|--uncap] [--54pct|--58pct] [--drops] [--cpu-times] [--prewarm-recent] [--test-seconds N] [--no-quit-apps]" >&2
       exit 2
       ;;
   esac
@@ -95,14 +96,16 @@ export WINMAC_UPSCALER_MODE="${WINMAC_UPSCALER_MODE:-50%}"
 export WINMAC_METALFX_SHARPNESS="${WINMAC_METALFX_SHARPNESS:-0.90}"
 export WINMAC_METALFX_FG="${WINMAC_METALFX_FG:-1}"
 export WINMAC_METALFX_FG_CLEAN="${WINMAC_METALFX_FG_CLEAN:-1}"
-if [ "$VICEMAC_FORCE_FG" = "on" ]; then
-  export WINMAC_METALFX_FG=1
+# Only lock out F10's saved frame_generation choice when --fg2/--fg3/--fg4/--no-fg is passed on the CLI.
+if [ -n "$VICEMAC_FORCE_FG" ]; then
   export WINMAC_METALFX_FG_EXPLICIT=1
-  export WINMAC_METALFX_FG_CLEAN=1
-  export WINMAC_METALFX_FG_CLEAN_EXPLICIT=1
-else
-  export WINMAC_METALFX_FG=0
-  export WINMAC_METALFX_FG_EXPLICIT=1
+  if [ "$VICEMAC_FORCE_FG" = "off" ]; then
+    export WINMAC_METALFX_FG=0
+  else
+    export WINMAC_METALFX_FG=1
+    export WINMAC_METALFX_FG_CLEAN=1
+    export WINMAC_METALFX_FG_CLEAN_EXPLICIT=1
+  fi
 fi
 export WINMAC_FSR4="${WINMAC_FSR4:-0}"
 export WINMAC_FIDELITYFX_METALFX="${WINMAC_FIDELITYFX_METALFX:-temporal}"
@@ -229,12 +232,12 @@ if [ -z "${WINMAC_SHADER_REPLACE+x}" ]; then
   [ -n "$_shader_list" ] && export WINMAC_SHADER_REPLACE="$_shader_list"
 fi
 
-# Ensure settings.ini always uses MetalFX temporal upscaler and ViceMac default 3x FG (unless --no-fg is passed).
+# Ensure settings.ini always uses MetalFX temporal upscaler; keep F10's saved frame_generation (off/2x/3x/4x) unless a CLI flag overrides it.
 mkdir -p "$(dirname "$SETTINGS_INI")"
 if [ ! -f "$SETTINGS_INI" ]; then
   cat > "$SETTINGS_INI" <<EOF
 upscaler = temporal
-frame_generation = $VICEMAC_FORCE_FG
+frame_generation = ${VICEMAC_FORCE_FG:-2x}
 frame_generation_cleanup = on
 present_filter = default
 frame_rate = $WINMAC_FRAME_RATE
@@ -254,7 +257,10 @@ def set_key(s, k, v):
 txt = set_key(txt, "upscaler", "temporal")
 txt = set_key(txt, "present_filter", "default")
 txt = set_key(txt, "frame_counter", "on")
-txt = set_key(txt, "frame_generation", fg)
+if fg:
+    txt = set_key(txt, "frame_generation", fg)
+elif not re.search(r"(?m)^\s*frame_generation\s*=", txt):
+    txt = set_key(txt, "frame_generation", "2x")
 txt = set_key(txt, "frame_generation_cleanup", "on")
 p.write_text(txt)
 PY
@@ -329,8 +335,9 @@ log_file="$BENCH_DIR/$tag.log"
 watch_log="$BENCH_DIR/$tag-watchdog.log"
 NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 10)"
 
-_fg_label="OFF (native)"
-[ "$VICEMAC_FORCE_FG" = "on" ] && _fg_label="${WINMAC_METALFX_FG_FACTOR}x FG (native base x${WINMAC_METALFX_FG_FACTOR})"
+_fg_label="F10 saved (default ${WINMAC_METALFX_FG_FACTOR}x)"
+[ "$VICEMAC_FORCE_FG" = "off" ] && _fg_label="OFF (native)"
+case "$VICEMAC_FORCE_FG" in 2x|3x|4x) _fg_label="$VICEMAC_FORCE_FG (CLI override)" ;; esac
 if [ -t 1 ]; then
   printf '\033[1;38;2;255;93;177m[ViceMac]\033[0m \033[1;38;2;88;184;255mNative ARM64 Launcher (16 GB Apple Silicon)\033[0m\n'
   printf '\033[1;38;2;255;93;177m[ViceMac]\033[0m FG=%s Cap=%s Crowd=%s Traffic=%s Draw=%s Aniso=%s Drops=%s Mods=%s\n' "$_fg_label" "$WINMAC_FRAME_RATE" "$WINMAC_CROWD_DENSITY" "$WINMAC_TRAFFIC_DENSITY" "$WINMAC_DRAW_SCALE" "$WINMAC_METAL_ANISOTROPY" "$WINMAC_METALFX_DROPS" "$WINMAC_MODS"

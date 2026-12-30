@@ -181,9 +181,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "MetalFX frame interpolation: a picture made between every two of the title's, so the window shows twice its rate. Needs the temporal upscaler.",
+        about: "MetalFX frame interpolation: off, 2x, 3x, or 4x frames shown per rendered frame. Needs the temporal upscaler.",
         target: Target::FrameGeneration,
-        choices: SWITCH,
+        choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0)],
         when: When::Now,
     },
     Setting {

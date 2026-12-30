@@ -616,7 +616,9 @@ static BOOL fg_project_encode_mtl4(
     BOOL reset, NSMutableArray *fg_retain, BOOL settle, BOOL layered) API_AVAILABLE(macos(26.0))
 {
     id<MTLTexture> dst2 = fg_project_second;
+    id<MTLTexture> dst3 = fg_project_third;
     fg_project_second = nil;
+    fg_project_third = nil;
     BOOL valid = fg_project_ready && !reset;
     fg_project_ready = NO;
     NSUInteger w = depth.width, h = depth.height, outW = dst.width, outH = dst.height;
@@ -635,7 +637,9 @@ static BOOL fg_project_encode_mtl4(
         || (mv.pixelFormat != MTLPixelFormatRG16Float && mv.pixelFormat != MTLPixelFormatRG32Float)
         || !fg_project_match(mv, mv.pixelFormat, w, h, read)
         || (dst2 && (!settle || !fg_project_thirds() || dst2 == dst || dst2 == current || dst2 == previous || dst2 == ui
-                     || !fg_project_match(dst2, fmt, outW, outH, read | MTLTextureUsageShaderWrite))))
+                     || !fg_project_match(dst2, fmt, outW, outH, read | MTLTextureUsageShaderWrite)))
+        || (dst3 && (!dst2 || dst3 == dst || dst3 == dst2 || dst3 == current || dst3 == previous || dst3 == ui
+                     || !fg_project_match(dst3, fmt, outW, outH, read | MTLTextureUsageShaderWrite))))
         return NO;
     if (!fg_project_init(device, depth, mv) || (settle && !fg_flow_init(outW, outH, w * h))) return NO;
     if (dst2 && !fg_settle_third_pso[layered]) return NO;
@@ -651,7 +655,7 @@ static BOOL fg_project_encode_mtl4(
     FGProjectParams args = {
         (uint32_t)w, (uint32_t)h, (uint32_t)outW, (uint32_t)outH,
         sx, sy, (uint32_t)reverse, (valid ? 1u : 0u) | (need_past ? 0u : 2u),
-        focal, 1.0f / focal, (float)(outW * h) / (float)(outH * w), dst2 ? 1.0f / 6.0f : 0.0f
+        focal, 1.0f / focal, (float)(outW * h) / (float)(outH * w), dst3 ? 0.25f : (dst2 ? 1.0f / 6.0f : 0.0f)
     };
 
     id<MTL4ComputeCommandEncoder> ce = [cb_fg4 computeCommandEncoder];
@@ -730,34 +734,40 @@ static BOOL fg_project_encode_mtl4(
     // (upright groups for the settle step: 8 x 4 pixels that run together go the same way more often than 16 x 2)
     [ce dispatchThreads:MTLSizeMake(outW, outH, 1) threadsPerThreadgroup:settle ? MTLSizeMake(8, 16, 1) : shape];
     if (dst2) {
-        // The second picture: the same flow, camera and history, landed at its own time.
-        FGProjectParams later = args;
-        later.shift = -args.shift;
-        const float back2 = 0.5f + later.shift;
-        const uint64_t numbers2 = mtl4_pres_push(ubuf, uused, &later, sizeof(later), fg_retain, NULL);
+        // Additional made pictures (3x: -1/6; 4x: 0.0, -0.25): same flow, camera, and history landed at each time.
+        id<MTLTexture> extras[2] = { dst2, dst3 };
+        const float shifts3[1] = { -1.0f / 6.0f };
+        const float shifts4[2] = { 0.0f, -0.25f };
+        const int extra_n = dst3 ? 2 : 1;
         void (^then)(MTLStages) = ^(MTLStages next) {
             [ce barrierAfterEncoderStages:(MTLStageBlit | MTLStageDispatch) beforeEncoderStages:next visibilityOptions:MTL4VisibilityOptionDevice];
         };
-        then(MTLStageBlit);
-        [ce fillBuffer:fg_project_map range:NSMakeRange(0, w * h * 8) value:0];
-        fg_flow_field_at(ce, at_c, mtl4_pres_push(ubuf, uused, &back2, sizeof(back2), fg_retain, NULL));
-        [ce setComputePipelineState:fg_project_pso];
-        bind();
-        [at_c setAddress:numbers2 atIndex:1];
-        [ce dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:shape];
-        then(MTLStageDispatch);
-        [ce setComputePipelineState:fg_around_pso];
-        [at_c setAddress:fg_flow_around.gpuAddress atIndex:3];
-        [ce dispatchThreadgroups:MTLSizeMake((w + 15) / 16, (h + 7) / 8, 1) threadsPerThreadgroup:shape];
-        then(MTLStageDispatch);
-        [ce setComputePipelineState:fg_settle_third_pso[layered]];
-        [at_c setAddress:fg_flow_around.gpuAddress atIndex:0];
-        [at_c setAddress:fg_flow_field.gpuAddress atIndex:3];
-        [at_c setTexture:current.gpuResourceID atIndex:2];
-        [at_c setTexture:previous.gpuResourceID atIndex:3];
-        [at_c setTexture:ui.gpuResourceID atIndex:4];
-        [at_c setTexture:dst2.gpuResourceID atIndex:5];
-        [ce dispatchThreads:MTLSizeMake(outW, outH, 1) threadsPerThreadgroup:MTLSizeMake(8, 16, 1)];
+        for (int ei = 0; ei < extra_n; ei++) {
+            FGProjectParams later = args;
+            later.shift = dst3 ? shifts4[ei] : shifts3[ei];
+            const float back_e = 0.5f + later.shift;
+            const uint64_t numbers_e = mtl4_pres_push(ubuf, uused, &later, sizeof(later), fg_retain, NULL);
+            then(MTLStageBlit);
+            [ce fillBuffer:fg_project_map range:NSMakeRange(0, w * h * 8) value:0];
+            fg_flow_field_at(ce, at_c, mtl4_pres_push(ubuf, uused, &back_e, sizeof(back_e), fg_retain, NULL));
+            [ce setComputePipelineState:fg_project_pso];
+            bind();
+            [at_c setAddress:numbers_e atIndex:1];
+            [ce dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:shape];
+            then(MTLStageDispatch);
+            [ce setComputePipelineState:fg_around_pso];
+            [at_c setAddress:fg_flow_around.gpuAddress atIndex:3];
+            [ce dispatchThreadgroups:MTLSizeMake((w + 15) / 16, (h + 7) / 8, 1) threadsPerThreadgroup:shape];
+            then(MTLStageDispatch);
+            [ce setComputePipelineState:fg_settle_third_pso[layered]];
+            [at_c setAddress:fg_flow_around.gpuAddress atIndex:0];
+            [at_c setAddress:fg_flow_field.gpuAddress atIndex:3];
+            [at_c setTexture:current.gpuResourceID atIndex:2];
+            [at_c setTexture:previous.gpuResourceID atIndex:3];
+            [at_c setTexture:ui.gpuResourceID atIndex:4];
+            [at_c setTexture:extras[ei].gpuResourceID atIndex:5];
+            [ce dispatchThreads:MTLSizeMake(outW, outH, 1) threadsPerThreadgroup:MTLSizeMake(8, 16, 1)];
+        }
     }
     [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageBlit
                 visibilityOptions:MTL4VisibilityOptionDevice];
@@ -955,7 +965,8 @@ static BOOL present_mtl4_body_impl(
     WinMacFG3Writes *const writes = set3 >= 0 ? fg3_sets[set3].writes : nil;
     id<MTLTexture> itex = set3 < 0 ? drawable_interp.texture
         : atomic_load_explicit(&fg_prev_ready, memory_order_acquire) ? fg3_sets[set3].tex[0] : nil;
-    id<MTLTexture> disp_out2 = nil; // the second made one
+    id<MTLTexture> disp_out2 = nil; // the second made one (3x/4x)
+    id<MTLTexture> disp_out3 = nil; // the third made one (4x)
     // The title's HDR10 picture fitted to the screen, where that is asked (hdr-picture.h). Else what layer-hud.h made.
     struct hdr_picture tune;
     id<MTLRenderPipelineState> linear_pipe = present_linear_pipeline, over_pipe = overlay_pipeline;
@@ -990,7 +1001,7 @@ static BOOL present_mtl4_body_impl(
     int disp_ip_slot = -1;
     id<MTLTexture> disp_cur_c = nil;
     id<MTLTexture> disp_out_c = nil;
-    id<MTLTexture> made_overlay[2] = {nil}, real_overlay = nil;
+    id<MTLTexture> made_overlay[3] = {nil}, real_overlay = nil;
     id<MTLTexture> disp_prev_c = nil;
     id<MTLTexture> disp_depth_tex = nil;
     id<MTLTexture> disp_motion_tex = nil;
@@ -1207,12 +1218,16 @@ static BOOL present_mtl4_body_impl(
                                 fg_gtr[0].pipe = GT_MFX_FG; fg_gtr[0].pipes = 1; fg_gtr[0].last_pipe = GT_MFX_FG;
                             }
                             // Two made pictures come from the settle step only, and only one from anything else.
-                            static id<MTLTexture> out2;
-                            static u64 out2_w, out2_h, out2_fmt, out2_usage;
-                            id<MTLTexture> out_c2 = set3 >= 0 && settle && !fg_settle_third_failed && !risky && !reset_fg
+                            static id<MTLTexture> out2, out3;
+                            static u64 out2_w, out2_h, out2_fmt, out2_usage, out3_w, out3_h, out3_fmt, out3_usage;
+                            const int want_factor = fg_factor_now();
+                            id<MTLTexture> out_c2 = set3 >= 0 && settle && fg_project_thirds() && !fg_settle_third_failed && !risky && !reset_fg
                                 ? mfx_ensure_private_tex(&out2, &out2_w, &out2_h, &out2_fmt, &out2_usage,
                                                          out_w, out_h, src.pixelFormat, out_u, fg_retain) : nil;
-                            if (out_c2) {
+                            id<MTLTexture> out_c3 = out_c2 && want_factor >= 4
+                                ? mfx_ensure_private_tex(&out3, &out3_w, &out3_h, &out3_fmt, &out3_usage,
+                                                         out_w, out_h, src.pixelFormat, out_u, fg_retain) : nil;
+                            if (out_c2 || out_c3) {
                                 os_unfair_lock_lock(&residency_lock);
                                 drain_pending_residency();
                                 if (residency_dirty) { pace_residency(residency); if (keep_ms() || detach_on()) keep_resident(); residency_dirty = 0; }
@@ -1236,11 +1251,13 @@ static BOOL present_mtl4_body_impl(
                                 }
                             }
                             fg_project_second = out_c2;
+                            fg_project_third = out_c3;
                             BOOL projected = !ours && project && !risky && fg_project_encode_mtl4(
                                 cb_fg4, (id<MTL4ArgumentTable>)mtl4_at_pres_c, fgubuf, &fguused,
                                 cur_c, prev_c, src, out_c, fg_depth_r32f, fg_motion_snap,
                                 mv_sx, mv_sy, fov_d, fg_snap_depth_rev != 0, reset_fg, fg_retain, settle, layered);
                             fg_project_second = nil;
+                            fg_project_third = nil;
                             BOOL repeated = !ours && !projected && (!fg4 || (split && !mfx_split));
                             fg_split_refused((split && !mfx_split) && !reset_fg && !risky, projected);
                             fg_made_note((ours || projected) ? FG_MADE_HERE : repeated ? FG_MADE_REPEATED : FG_MADE_METALFX);
@@ -1319,7 +1336,8 @@ static BOOL present_mtl4_body_impl(
                                 });
                             }
                             if ((ours || (projected && settle)) && separate && !split) {
-                                if (fg_overlay_encode(cb_fg4, OBJ(a->overlay), made_overlay, out_c2 ? 2 : 1, fgubuf, &fguused, frame_id, fg_retain))
+                                const int ov_n = out_c3 ? 3 : (out_c2 ? 2 : 1);
+                                if (fg_overlay_encode(cb_fg4, OBJ(a->overlay), made_overlay, ov_n, fgubuf, &fguused, frame_id, fg_retain))
                                     real_overlay = fg_overlay_prev;
                             }
                             if (fg_gth) {
@@ -1335,6 +1353,7 @@ static BOOL present_mtl4_body_impl(
                             [fg_retain addObject:cur_c];
                             [fg_retain addObject:out_c];
                             if (out_c2) [fg_retain addObject:out_c2];
+                            if (out_c3) [fg_retain addObject:out_c3];
                             if (prev_c) [fg_retain addObject:prev_c];
                             if (src) [fg_retain addObject:src];
 
@@ -1391,7 +1410,14 @@ static BOOL present_mtl4_body_impl(
                             disp_cur_c = cur_c;
                             disp_out_c = out_c;
                             disp_out2 = projected ? out_c2 : nil;
-                            if (disp_out2) {
+                            disp_out3 = projected ? out_c3 : nil;
+                            if (disp_out3) {
+                                static dispatch_once_t m4_quad_notice;
+                                dispatch_once(&m4_quad_notice, ^{
+                                    fprintf(stderr, "winmac_metal: FG factor 4 active: three pictures made between two (mtl4, %lux%lu to %lux%lu)\n",
+                                            (unsigned long)in_w, (unsigned long)in_h, (unsigned long)out_w, (unsigned long)out_h);
+                                });
+                            } else if (disp_out2) {
                                 static dispatch_once_t m4_triple_notice;
                                 dispatch_once(&m4_triple_notice, ^{
                                     fprintf(stderr, "winmac_metal: FG factor 3 active: two pictures made between two (mtl4, %lux%lu to %lux%lu)\n",
@@ -1512,12 +1538,13 @@ static BOOL present_mtl4_body_impl(
 
     // Stage 3a: interpolated frame drawable blit on dedicated display queue dq4.
     int made_shown = 0;
-    if (fg_disp_ready && itex) for (int made_i = 0; made_i < (disp_out2 ? 2 : 1); made_i++) {
+    const int n_made = disp_out3 ? 3 : (disp_out2 ? 2 : 1);
+    if (fg_disp_ready && itex) for (int made_i = 0; made_i < n_made; made_i++) {
         if (made_i) {
             disp_ip_slot = (int)(mtl4_pres_idx++ & (MTL4_PRES_RING - 1));
             if (!mtl4_wait_sem(mtl4_pres_sem[disp_ip_slot], "present_fg_disp")) break;
-            disp_out_c = disp_out2;
-            itex = fg3_sets[set3].tex[1];
+            disp_out_c = made_i == 1 ? disp_out2 : disp_out3;
+            itex = fg3_sets[set3].tex[made_i];
         }
         id<MTL4CommandAllocator> ialloc = (id<MTL4CommandAllocator>)mtl4_pres_alloc[disp_ip_slot];
         id<MTL4CommandBuffer> cb_i4 = (id<MTL4CommandBuffer>)mtl4_pres_cb[disp_ip_slot];

@@ -95,7 +95,19 @@ fn launcher_value(def: &options::Setting) -> Option<String> {
         | Target::StickSensitivity(_)
         | Target::StickCurve(_) => return None,
         Target::Upscaler => env("WINMAC_FIDELITYFX_METALFX")?,
-        Target::FrameGeneration => env("WINMAC_METALFX_FG")?,
+        Target::FrameGeneration => {
+            let fg = env("WINMAC_METALFX_FG")?;
+            let on = !matches!(fg.to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no");
+            if !on {
+                "off".to_owned()
+            } else {
+                match env("WINMAC_METALFX_FG_FACTOR").as_deref() {
+                    Some("3") => "3x".to_owned(),
+                    Some("4") => "4x".to_owned(),
+                    _ => "2x".to_owned(),
+                }
+            }
+        }
         Target::FrameGenerationClean => env("WINMAC_METALFX_FG_CLEAN")?,
         Target::PresentFilter => env("WINMAC_METAL_PRESENT_FILTER")?,
         Target::FrameCounter => env("WINMAC_METAL_FPS_OVERLAY")?,
@@ -158,6 +170,18 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
     }
     if let Some(i) = s.choices.iter().position(|c| c.text.eq_ignore_ascii_case(value)) {
         return Some(Some(i));
+    }
+    // Older profiles saved frame_generation as "on"/"no"/"yes".
+    if s.key == "frame_generation" {
+        let lower = value.to_ascii_lowercase();
+        let mapped = match lower.as_str() {
+            "on" | "yes" => Some("2x"),
+            "no" => Some("off"),
+            _ => None,
+        };
+        if let Some(m) = mapped {
+            return s.choices.iter().position(|c| c.text == m).map(Some);
+        }
     }
     // Older profiles saved the single dispatch option as "on".
     if s.key == "dualsense_scanner" && value.eq_ignore_ascii_case("on") {
@@ -640,8 +664,12 @@ fn apply_live_command_line(s: Option<&mut State>, cmd: &str) -> String {
                     other => other,
                 };
                 let val = match (key, v.trim()) {
-                    ("frame_generation" | "frame_counter", "0") => "off",
-                    ("frame_generation" | "frame_counter", "1") => "on",
+                    ("frame_generation", "0") | ("frame_generation", "no") => "off",
+                    ("frame_generation", "1") | ("frame_generation", "on") => "2x",
+                    ("frame_generation", "2") => "3x",
+                    ("frame_generation", "3") => "4x",
+                    ("frame_counter", "0") => "off",
+                    ("frame_counter", "1") => "on",
                     (_, raw) => raw,
                 };
                 if set_option_by_value(st, key, val) {

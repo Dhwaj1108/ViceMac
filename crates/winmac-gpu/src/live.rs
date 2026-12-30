@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 /// One of the bridge's options, by its number there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Live {
-    /// MetalFX frame interpolation: 0 off, 1 on.
+    /// MetalFX frame interpolation: 0 off, 1 = 2x, 2 = 3x, 3 = 4x.
     FrameGeneration = 0,
     /// The frame-rate counter: 0 off, 1 on.
     FrameCounter = 1,
@@ -38,7 +38,8 @@ impl Live {
     /// The value that means "as the environment says" to the bridge.
     const fn environment(self) -> u32 {
         match self {
-            Live::FrameGeneration | Live::FrameCounter | Live::FrameGenerationClean => 2,
+            Live::FrameGeneration => 4,
+            Live::FrameCounter | Live::FrameGenerationClean => 2,
             Live::PresentFilter => 3,
         }
     }

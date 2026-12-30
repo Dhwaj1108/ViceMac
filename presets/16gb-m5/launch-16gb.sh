@@ -152,7 +152,7 @@ export WINMAC_PIN_TABLES="${WINMAC_PIN_TABLES:-1}"
 export WINMAC_METALFX_FG_OWN="${WINMAC_METALFX_FG_OWN:-0}"
 export WINMAC_METALFX_FG_ALONE="${WINMAC_METALFX_FG_ALONE:-0}"
 export WINMAC_METALFX_FG_FACTOR="${WINMAC_METALFX_FG_FACTOR:-2}"
-VICEMAC_FORCE_FG="${VICEMAC_FORCE_FG:-on}"
+VICEMAC_FORCE_FG="${VICEMAC_FORCE_FG:-}"
 if [ -n "${WINMAC_METAL_VIEW_USAGE:-}" ]; then export WINMAC_METAL_VIEW_USAGE; fi
 
 # Controls
@@ -173,10 +173,11 @@ while [ $# -gt 0 ]; do
     --low-preset) export WINMAC_GRAPHICS_PRESET=low; shift ;;
     --compress) export WINMAC_METAL_VIEW_USAGE=3; shift ;;
     --halves-fast) export WINMAC_HALVES_LOCAL_FOR=known; shift ;;
-    --fg3) export WINMAC_METALFX_FG_FACTOR=3 WINMAC_METALFX_FG_OWN=0 WINMAC_METALFX_FG_ALONE=0; VICEMAC_FORCE_FG=on; shift ;;
-    --fg2) export WINMAC_METALFX_FG_FACTOR=2 WINMAC_METALFX_FG_OWN=0 WINMAC_METALFX_FG_ALONE=0; VICEMAC_FORCE_FG=on; shift ;;
+    --fg4) export WINMAC_METALFX_FG_FACTOR=4 WINMAC_METALFX_FG_OWN=0 WINMAC_METALFX_FG_ALONE=0; VICEMAC_FORCE_FG=4x; shift ;;
+    --fg3) export WINMAC_METALFX_FG_FACTOR=3 WINMAC_METALFX_FG_OWN=0 WINMAC_METALFX_FG_ALONE=0; VICEMAC_FORCE_FG=3x; shift ;;
+    --fg2) export WINMAC_METALFX_FG_FACTOR=2 WINMAC_METALFX_FG_OWN=0 WINMAC_METALFX_FG_ALONE=0; VICEMAC_FORCE_FG=2x; shift ;;
     --no-fg) VICEMAC_FORCE_FG=off; shift ;;
-    --fg-own) export WINMAC_METALFX_FG_OWN=1 WINMAC_METALFX_FG_ALONE=1; VICEMAC_FORCE_FG=on; shift ;;
+    --fg-own) export WINMAC_METALFX_FG_OWN=1 WINMAC_METALFX_FG_ALONE=1; VICEMAC_FORCE_FG=2x; shift ;;
     --mfx-fg) export WINMAC_METALFX_FG_OWN=0 WINMAC_METALFX_FG_ALONE=0; shift ;;
     --fg-ab) export WINMAC_METALFX_FG_OWN=ab WINMAC_METALFX_FG_ALONE=0; shift ;;
     --direct-tex) export WINMAC_DIRECT_TEXTURES=1; shift ;;
@@ -193,7 +194,7 @@ mkdir -p "$(dirname "$SETTINGS_INI")"
 if [ ! -f "$SETTINGS_INI" ]; then
   cat > "$SETTINGS_INI" <<EOF
 upscaler = temporal
-frame_generation = $VICEMAC_FORCE_FG
+frame_generation = ${VICEMAC_FORCE_FG:-2x}
 frame_generation_cleanup = on
 present_filter = default
 frame_rate = 120
@@ -213,22 +214,31 @@ def set_key(s, k, v):
 txt = set_key(txt, "upscaler", "temporal")
 txt = set_key(txt, "present_filter", "default")
 txt = set_key(txt, "frame_counter", "on")
-txt = set_key(txt, "frame_generation", fg)
+if fg:
+    txt = set_key(txt, "frame_generation", fg)
+elif not re.search(r"(?m)^\s*frame_generation\s*=", txt):
+    txt = set_key(txt, "frame_generation", "2x")
 txt = set_key(txt, "frame_generation_cleanup", "on")
 p.write_text(txt)
 PY
 fi
 
-export WINMAC_METALFX_FG=0
-export WINMAC_METALFX_FG_EXPLICIT=1
-if [ "$VICEMAC_FORCE_FG" = "on" ]; then
-  export WINMAC_METALFX_FG=1
-  export WINMAC_METALFX_FG_CLEAN=1
-  export WINMAC_METALFX_FG_CLEAN_EXPLICIT=1
+export WINMAC_METALFX_FG="${WINMAC_METALFX_FG:-1}"
+export WINMAC_METALFX_FG_CLEAN="${WINMAC_METALFX_FG_CLEAN:-1}"
+if [ -n "$VICEMAC_FORCE_FG" ]; then
+  export WINMAC_METALFX_FG_EXPLICIT=1
+  if [ "$VICEMAC_FORCE_FG" = "off" ]; then
+    export WINMAC_METALFX_FG=0
+  else
+    export WINMAC_METALFX_FG=1
+    export WINMAC_METALFX_FG_CLEAN=1
+    export WINMAC_METALFX_FG_CLEAN_EXPLICIT=1
+  fi
 fi
 export WINMAC_GAME_EXE="$GAME_EXE"
-_fg_label="OFF (native)"
-[ "$VICEMAC_FORCE_FG" = "on" ] && _fg_label="${WINMAC_METALFX_FG_FACTOR}x FG"
+_fg_label="F10 saved (default ${WINMAC_METALFX_FG_FACTOR}x)"
+[ "$VICEMAC_FORCE_FG" = "off" ] && _fg_label="OFF (native)"
+case "$VICEMAC_FORCE_FG" in 2x|3x|4x) _fg_label="$VICEMAC_FORCE_FG (CLI override)" ;; esac
 if [ -t 1 ]; then
   printf '\033[1;38;2;255;93;177m[ViceMac Rosetta]\033[0m FG=%s Preset=%s HDR=%s FSR4=%s(%s) Crowd=%s Traffic=%s Draw=%s\n' "$_fg_label" "$WINMAC_GRAPHICS_PRESET" "$WINMAC_HDR" "$WINMAC_FSR4" "${WINMAC_FSR4_MODE:-off}" "$WINMAC_CROWD_DENSITY" "$WINMAC_TRAFFIC_DENSITY" "$WINMAC_DRAW_SCALE"
 else

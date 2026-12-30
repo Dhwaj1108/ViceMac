@@ -46,7 +46,7 @@ Then launch ViceMac (defaults to low-latency **2× MetalFX Frame Generation**; p
   - **`#899`:** fixes cleaned `3×`/`4×` FG at small 16:10 render sizes.
   - **`#888` (`--skip-intro`):** optional opening movie skip.
 - **ViceMac branding across the front end:** gradient `banner.svg`, colored Terminal header, `ViceMac • Shader pack` splash, and `ViceMac v0.1.22` window title (required GPL-3.0 credits kept in `README.md` and `NOTICE`).
-- **Low-latency `2×` MetalFX FG default (`FG_OWN=0`, `FG_FLOW_DIV=2`, `--fg3` opt-in):** avoids town GPU overload (`3× FG` + 3K screen recording hit `20.7` base / `48.2 ms` delay in `150246.log`, while `2× FG` held `~34` base / `68–72 FG` / `~29 ms`).
+- **Live `fn+F10` Frame Generation picker (`off` / `2x` / `3x` / `4x`):** switch between no FG, `2x`, `3x`, and `4x` directly from the in-game `fn+F10` **Picture → Frame generation** menu with zero shader recompile (`FG_OWN=0`, `FG_FLOW_DIV=2`; defaults to low-latency **`2x`** so controls stay snappy in town, and saves your `fn+F10` pick across launches!). Pass `--fg2`, `--fg3`, `--fg4`, or `--no-fg` to override from CLI.
 - **Native ARM64 Wine 12 + Apple `CrossArchitecture.framework` + ARM64EC launcher (`presets/16gb-m5/launch-arm64.sh`)** — removes Rosetta 2 from Wine/bridge (`call_ns: 60 → 27 ns`, **`+3.28` overall / `+2.41` city / `+4.46` highway native FPS**, swap `607 → 360 MiB`, `19×` fewer `<24 FPS` dips). Includes `presets/16gb-m5/ViceHook.example.ini` (`[textures] storage_hook=0` fixes ARM64EC `dstorage::open_file` MinHook crash when running `--mods`).
 - **Measured M5 native-FPS & visual upgrades:**
   - **`WINMAC_LIST_PRIORITY=1`** (`Silica 0.3.5` `238b202`, raises only recording threads `9 → 14` on Wine; `+4.61 FPS` Rosetta overall, `+4.29` city).

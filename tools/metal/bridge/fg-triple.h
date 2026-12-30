@@ -54,7 +54,7 @@ static void fg3_written(WinMacFG3Writes *w, BOOL failed)
 
 typedef struct {
     __strong WinMacFG3Writes *writes;
-    __strong id<MTLTexture> tex[3]; // one third, two thirds (or the only made one in [0]), the real one
+    __strong id<MTLTexture> tex[4]; // made ones in [0..2], real one in [3]
     int busy;
 } FG3Set;
 static FG3Set fg3_sets[FG3_SETS];
@@ -73,17 +73,39 @@ static _Atomic int fg3_showing; // drawables given to the display and not shown 
 static int fg3_now = -1;      // the set of the frame being presented, under submit_lock; -1: the ordinary way
 static BOOL fg3_sent;         // with it: the set is the line's now
 
-static int fg3_on(void)
+static _Atomic int fg_factor_live; // 0: read env, else 2, 3, or 4
+
+static int fg_factor_env(void)
 {
     static dispatch_once_t once;
-    static int on;
+    static int env_f = 2;
     dispatch_once(&once, ^{
         const char *e = getenv("WINMAC_METALFX_FG_FACTOR");
-        on = e && !strcmp(e, "3");
-        if (e && e[0] && strcmp(e, "3") && strcmp(e, "2"))
-            fprintf(stderr, "winmac_metal: WINMAC_METALFX_FG_FACTOR=%s is not 2 or 3: 2\n", e);
+        if (e && !strcmp(e, "4")) env_f = 4;
+        else if (e && !strcmp(e, "3")) env_f = 3;
+        else {
+            env_f = 2;
+            if (e && e[0] && strcmp(e, "2"))
+                fprintf(stderr, "winmac_metal: WINMAC_METALFX_FG_FACTOR=%s is not 2, 3, or 4: 2\n", e);
+        }
     });
-    return on && !fg3_bad;
+    return env_f;
+}
+
+static int fg_factor_now(void)
+{
+    int live = atomic_load_explicit(&fg_factor_live, memory_order_relaxed);
+    return (live >= 2 && live <= 4) ? live : fg_factor_env();
+}
+
+static void fg_set_factor(int f)
+{
+    atomic_store_explicit(&fg_factor_live, (f >= 2 && f <= 4) ? f : 0, memory_order_relaxed);
+}
+
+static int fg3_on(void)
+{
+    return fg_factor_now() >= 3 && !fg3_bad;
 }
 
 static void fg3_give_back(int set)
@@ -103,7 +125,7 @@ static void fg3_give_up(int set)
     const BOOL busy = w->left > 0;
     if (busy) {
         NSMutableArray<id<MTLTexture>> *old = [NSMutableArray new];
-        for (int i = 0; i < 3; i++) { if (s->tex[i]) [old addObject:s->tex[i]]; s->tex[i] = nil; }
+        for (int i = 0; i < 4; i++) { if (s->tex[i]) [old addObject:s->tex[i]]; s->tex[i] = nil; }
         w->old = old;
     }
     os_unfair_lock_unlock(&w->lock);
@@ -175,7 +197,7 @@ static int fg3_take(void)
     os_unfair_lock_unlock(&fg3_lock);
     FG3Set *s = &fg3_sets[set];
     s->writes = [WinMacFG3Writes new];
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         id<MTLTexture> t = s->tex[i];
         if (t && t.width == (NSUInteger)size.width && t.height == (NSUInteger)size.height && t.pixelFormat == format) continue;
         if (t) unresident(t); // (a free set is done on the GPU)
@@ -242,7 +264,7 @@ static void fg3_submit(int set, int made, id<MTLSharedEvent> ev, u64 value, int 
                 return;
             }
             const int count = made + 1;
-            double due[3], ready = CACurrentMediaTime();
+            double due[4], ready = CACurrentMediaTime();
             if (fresh) fg3_clock = (FG3Clock){0};
             fg3_plan(&fg3_clock, ready, dt, count, due);
             if (trace) fprintf(stderr, "pace32 triple frame=%llu made=%d ready_ns=%llu due_ns=%llu dt_us=%.0f\n",
@@ -263,7 +285,7 @@ static void fg3_submit(int set, int made, id<MTLSharedEvent> ev, u64 value, int 
                 id<MTLCommandBuffer> cb = [fg3_queue commandBuffer];
                 id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass];
                 [e setRenderPipelineState:fg3_copy];
-                [e setFragmentTexture:fg3_sets[set].tex[real ? 2 : i] atIndex:0];
+                [e setFragmentTexture:fg3_sets[set].tex[real ? 3 : i] atIndex:0];
                 [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                 [e endEncoding];
                 if (trace) pace_display(d, frame, real ? 0 : i + 1);

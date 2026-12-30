@@ -193,6 +193,9 @@ static id<MTLSharedEvent> event;
 static id<MTLFence> fence;
 // WINMAC_METALFX_FG: MetalFX frame interpolation is on and this Mac has it.
 static int mfx_fg_enabled;
+static int fg_factor_now(void);
+static void fg_set_factor(int f);
+static void fg3_drain(void);
 // Immutable after device setup. Pipeline creation can run on worker threads.
 static BOOL fg_project_enabled;
 static BOOL fg_ui_split_enabled;
@@ -1709,11 +1712,17 @@ static NTSTATUS panel(void *p)
             a->ok = 1;
         } else if (a->op == 2 && a->slot == 0) {
             mfx_fg_init();
-            int want = a->value == 2 ? mfx_fg_env : a->value != 0;
+            // 0=off, 1=2x, 2=3x, 3=4x, 4=env default
+            int want_on = a->value == 4 ? mfx_fg_env : a->value != 0;
+            int want_factor = a->value == 4 ? 0 : (a->value == 3 ? 4 : (a->value == 2 ? 3 : 2));
+            int prev_factor = fg_factor_now();
+            if (want_factor != prev_factor || !want_on) fg3_drain();
             pthread_mutex_lock(&submit_lock);
             int was = mfx_fg_enabled;
-            mfx_fg_enabled = want && mfx_fg_ok;
-            if (was != mfx_fg_enabled) {
+            fg_set_factor(want_factor);
+            mfx_fg_enabled = want_on && mfx_fg_ok;
+            int now_factor = fg_factor_now();
+            if (was != mfx_fg_enabled || prev_factor != now_factor) {
                 // A history starts over; turned off, the snapshots of the frame in hand are not used.
                 atomic_store_explicit(&fg_snap_valid, 0, memory_order_release);
                 atomic_store_explicit(&fg_prev_ready, 0, memory_order_release);
@@ -1723,10 +1732,13 @@ static NTSTATUS panel(void *p)
                     mtl4_fg_project_release();
                     fg_project_release();
                 }
-                fprintf(stderr, "winmac_metal: MetalFX frame interpolation %s (the settings)\n", mfx_fg_enabled ? "on" : "off");
+                if (mfx_fg_enabled)
+                    fprintf(stderr, "winmac_metal: MetalFX frame interpolation on (%dx, the settings)\n", now_factor);
+                else
+                    fprintf(stderr, "winmac_metal: MetalFX frame interpolation off (the settings)\n");
             }
             pthread_mutex_unlock(&submit_lock);
-            a->value = mfx_fg_enabled;
+            a->value = mfx_fg_enabled ? (uint64_t)(now_factor - 1) : 0;
             a->ok = mfx_fg_ok;
         } else if (a->op == 2 && a->slot == 1) {
             fps_overlay_on = a->value == 2 ? fps_overlay_env() : a->value != 0;
@@ -2402,7 +2414,7 @@ static NTSTATUS present(void *p)
             a->cpu_ns = now_ns() - start;
             return 0;
         }
-        id<MTLTexture> target = set3 >= 0 ? fg3_sets[set3].tex[2] : drawable.texture;
+        id<MTLTexture> target = set3 >= 0 ? fg3_sets[set3].tex[3] : drawable.texture;
         BOOL fit = picture_fit_enabled();
         id<MTLTexture> picture = a->texture ? OBJ(a->texture) : nil;
         if (picture) atomic_store_explicit(&picture_size, (u64)picture.width << 32 | picture.height, memory_order_relaxed);
