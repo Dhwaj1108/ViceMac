@@ -120,7 +120,7 @@ enum F10 {
         Choice(key: "present_filter", target: "WINMAC_METAL_PRESENT_FILTER", values: same(["nearest", "linear", "metalfx"])),
         Choice(key: "frame_counter", target: "WINMAC_METAL_FPS_OVERLAY", values: onOff),
         Choice(key: "frame_rate", target: "WINMAC_FRAME_RATE",
-               values: same(["20", "25", "30", "35", "40", "45", "50", "55", "60", "72", "90", "120"])),
+               values: same(["20", "24", "25", "28", "30", "35", "40", "45", "50", "55", "60", "72", "90", "120"])),
         Choice(key: "detail_distance", target: "WINMAC_DRAW_SCALE", values: same(["0.5", "0.6", "0.7", "0.8", "0.9", "1", "1.25", "1.5"])),
         Choice(key: "hdr", target: "WINMAC_HDR", values: onOff),
         Choice(key: "hdr_paper_white", target: "WINMAC_HDR_SCENE_WHITE", values: same(["150", "200", "250", "300", "350", "400", "450", "500"])),
