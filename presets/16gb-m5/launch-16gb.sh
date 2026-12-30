@@ -229,5 +229,9 @@ fi
 export WINMAC_GAME_EXE="$GAME_EXE"
 _fg_label="OFF (native)"
 [ "$VICEMAC_FORCE_FG" = "on" ] && _fg_label="${WINMAC_METALFX_FG_FACTOR}x FG"
-echo "[ViceMac Rosetta] FG=$_fg_label Preset=$WINMAC_GRAPHICS_PRESET HDR=$WINMAC_HDR FSR4=$WINMAC_FSR4(${WINMAC_FSR4_MODE:-off}) Crowd=$WINMAC_CROWD_DENSITY Traffic=$WINMAC_TRAFFIC_DENSITY Draw=$WINMAC_DRAW_SCALE"
+if [ -t 1 ]; then
+  printf '\033[1;38;2;255;93;177m[ViceMac Rosetta]\033[0m FG=%s Preset=%s HDR=%s FSR4=%s(%s) Crowd=%s Traffic=%s Draw=%s\n' "$_fg_label" "$WINMAC_GRAPHICS_PRESET" "$WINMAC_HDR" "$WINMAC_FSR4" "${WINMAC_FSR4_MODE:-off}" "$WINMAC_CROWD_DENSITY" "$WINMAC_TRAFFIC_DENSITY" "$WINMAC_DRAW_SCALE"
+else
+  echo "[ViceMac Rosetta] FG=$_fg_label Preset=$WINMAC_GRAPHICS_PRESET HDR=$WINMAC_HDR FSR4=$WINMAC_FSR4(${WINMAC_FSR4_MODE:-off}) Crowd=$WINMAC_CROWD_DENSITY Traffic=$WINMAC_TRAFFIC_DENSITY Draw=$WINMAC_DRAW_SCALE"
+fi
 exec "$REPO/tools/macos/play-logged.sh"

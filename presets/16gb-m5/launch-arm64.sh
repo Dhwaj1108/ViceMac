@@ -316,9 +316,15 @@ NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 10)"
 
 _fg_label="OFF (native)"
 [ "$VICEMAC_FORCE_FG" = "on" ] && _fg_label="${WINMAC_METALFX_FG_FACTOR}x FG (native base x${WINMAC_METALFX_FG_FACTOR})"
-echo "[ViceMac] Native ARM64 Launcher (16 GB Apple Silicon)"
-echo "[ViceMac] FG=$_fg_label Cap=$WINMAC_FRAME_RATE Crowd=$WINMAC_CROWD_DENSITY Traffic=$WINMAC_TRAFFIC_DENSITY Draw=$WINMAC_DRAW_SCALE Aniso=$WINMAC_METAL_ANISOTROPY Drops=$WINMAC_METALFX_DROPS Mods=$WINMAC_MODS"
-echo "[ViceMac] Log: $log_file"
+if [ -t 1 ]; then
+  printf '\033[1;38;2;255;93;177m[ViceMac]\033[0m \033[1;38;2;88;184;255mNative ARM64 Launcher (16 GB Apple Silicon)\033[0m\n'
+  printf '\033[1;38;2;255;93;177m[ViceMac]\033[0m FG=%s Cap=%s Crowd=%s Traffic=%s Draw=%s Aniso=%s Drops=%s Mods=%s\n' "$_fg_label" "$WINMAC_FRAME_RATE" "$WINMAC_CROWD_DENSITY" "$WINMAC_TRAFFIC_DENSITY" "$WINMAC_DRAW_SCALE" "$WINMAC_METAL_ANISOTROPY" "$WINMAC_METALFX_DROPS" "$WINMAC_MODS"
+  printf '\033[1;38;2;180;123;255m[ViceMac]\033[0m Log: %s\n' "$log_file"
+else
+  echo "[ViceMac] Native ARM64 Launcher (16 GB Apple Silicon)"
+  echo "[ViceMac] FG=$_fg_label Cap=$WINMAC_FRAME_RATE Crowd=$WINMAC_CROWD_DENSITY Traffic=$WINMAC_TRAFFIC_DENSITY Draw=$WINMAC_DRAW_SCALE Aniso=$WINMAC_METAL_ANISOTROPY Drops=$WINMAC_METALFX_DROPS Mods=$WINMAC_MODS"
+  echo "[ViceMac] Log: $log_file"
+fi
 
 (
   cd "$REPO" || exit 1
