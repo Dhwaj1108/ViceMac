@@ -79,6 +79,10 @@ static NTSTATUS make_layer(void *p)
                 // lifting the cap at the display rate (tearing possible). Default: on, as before.
                 const char *ds = getenv("WINMAC_METAL_DISPLAY_SYNC");
                 if (ds && strcmp(ds, "0") == 0) layer.displaySyncEnabled = NO;
+                // WINMAC_METAL_COMPOSITED=1 forces WindowServer compositing instead of Direct-to-Display
+                // scanout (avoids macOS 27 ProMotion magenta horizontal tearing bands at high refresh).
+                const char *comp = getenv("WINMAC_METAL_COMPOSITED");
+                if (comp && strcmp(comp, "1") == 0) layer.opaque = NO;
                 NSView *metal = (__bridge NSView *)metal_view;
                 if ([metal isKindOfClass:[NSView class]]) install_left_title(metal.window);
 #if defined(__aarch64__)

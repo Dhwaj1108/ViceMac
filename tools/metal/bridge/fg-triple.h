@@ -160,6 +160,38 @@ static void fg3_copy_failed(NSError *error)
     });
 }
 
+static _Atomic int fg3_composited;
+
+static BOOL fg3_force_composited(void)
+{
+    const char *o = getenv("WINMAC_FG3_OPAQUE");
+    return !(o && o[0] == '1');
+}
+
+static BOOL fg3_env_composited(void)
+{
+    const char *c = getenv("WINMAC_METAL_COMPOSITED");
+    return c && c[0] == '1';
+}
+
+// Route 3x/4x through WindowServer compositing (layer.opaque = NO) to avoid macOS 27 ProMotion
+// Direct-to-Display magenta horizontal scanout bands at >100 FPS. Set WINMAC_FG3_OPAQUE=1 to opt out.
+static void fg3_set_composited(BOOL on)
+{
+    if (!layer) return;
+    if (on) {
+        if (!fg3_force_composited()) return;
+        if (atomic_exchange(&fg3_composited, 1) == 1) return;
+        CAMetalLayer *l = layer;
+        dispatch_async(dispatch_get_main_queue(), ^{ l.opaque = NO; });
+    } else {
+        if (fg3_env_composited()) return;
+        if (atomic_exchange(&fg3_composited, 0) == 0) return;
+        CAMetalLayer *l = layer;
+        dispatch_async(dispatch_get_main_queue(), ^{ l.opaque = YES; });
+    }
+}
+
 static BOOL fg3_init(MTLPixelFormat format)
 {
     if (!fg3_line) {
@@ -174,7 +206,7 @@ static BOOL fg3_init(MTLPixelFormat format)
         @"#include <metal_stdlib>\nusing namespace metal;\n"
         @"vertex float4 v(uint i [[vertex_id]]) { return float4(i == 1 ? 3.0f : -1.0f, i == 2 ? 3.0f : -1.0f, 0, 1); }\n"
         @"fragment float4 f(float4 at [[position]], texture2d<float, access::read> t [[texture(0)]]) {\n"
-        @"    return t.read(min(uint2(at.xy), uint2(t.get_width(), t.get_height()) - 1u));\n}\n" options:nil error:&e];
+        @"    return float4(t.read(min(uint2(at.xy), uint2(t.get_width(), t.get_height()) - 1u)).rgb, 1.0f);\n}\n" options:nil error:&e];
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
     d.vertexFunction = [lib newFunctionWithName:@"v"];
     d.fragmentFunction = [lib newFunctionWithName:@"f"];
@@ -227,6 +259,7 @@ static int fg3_take(void)
         make_resident(t);
     }
     fg3_used = 1;
+    fg3_set_composited(YES);
     return set;
 }
 
@@ -236,6 +269,7 @@ static void fg3_drain(void)
 {
     if (!fg3_used) return;
     fg3_used = 0;
+    fg3_set_composited(NO);
     const double until = CACurrentMediaTime() + 0.2;
     dispatch_semaphore_t idle = dispatch_semaphore_create(0);
     dispatch_async(fg3_line, ^{ fg3_clock = (FG3Clock){0}; dispatch_semaphore_signal(idle); });
