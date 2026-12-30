@@ -4816,6 +4816,7 @@ static MTLTextureUsage mfx_out_usage;
 static id<MTLTexture> mfx_exp;
 static id<MTLTexture> mfx_unit_exp;
 #include "mfx-calm.h"
+#include "mfx-drops.h"
 static id<MTLTexture> mfx_clamp_tex;
 static u64 mfx_clamp_w, mfx_clamp_h, mfx_clamp_fmt, mfx_clamp_usage;
 

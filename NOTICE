@@ -57,6 +57,9 @@ crates/winmac-shader/src/emit/full_reflections.rs) are adapted from work there
 by aqu1nex, Nerr, zeldapkmn, MarkPorohnja, PoolBoyVI and freyandere.
 The list of settings of the PS5 Pro look (crates/winmac-hle/src/pro_look.rs)
 is adapted from skuzadev's.
+- tools/metal/bridge/mfx-drops.h (opt-in `WINMAC_METALFX_DROPS=1`, raindrop
+  depth guard for MetalFX temporal) is ported from TheHandsomeShr3k/HybridMac
+  (bobaknabe, https://github.com/TheHandsomeShr3k/HybridMac, GPL-3.0-or-later).
 
 Included third-party material
 -----------------------------

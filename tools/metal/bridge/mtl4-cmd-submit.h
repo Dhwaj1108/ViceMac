@@ -3007,7 +3007,49 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     // Prefer inline MTL4FXTemporalScaler (zero cross-queue hops) unless FSR 4 is requested.
 #if WINMAC_HAVE_MTL4FX
                     if (!want_fsr4 && mtl4_fx_enabled()) {
-                        id<MTL4FXTemporalScaler> ts4 = (id<MTL4FXTemporalScaler>)mtl4_get_temporal_scaler(want, &cb_retain, &just_created);
+                        id<MTLTexture> mfx_depth = depth_tex;
+                        struct mfx_temporal_key want_mfx = want;
+                        struct drop_args da;
+                        const int deep_r32f = depth_tex.pixelFormat == MTLPixelFormatR32Float;
+                        if ((deep_r32f || drop_is_depth_format(depth_tex.pixelFormat))
+                            && (depth_tex.usage & MTLTextureUsageShaderRead) != 0
+                            && (motion_tex.usage & MTLTextureUsageShaderRead) != 0
+                            && drop_on()
+                            && drop_fit(&da, uflags, (uint32_t)in_w, (uint32_t)in_h,
+                                        depth_tex.width, depth_tex.height, motion_tex.width, motion_tex.height,
+                                        (isfinite(mvx) ? mvx : 1.0f) * env_mv_sign_x,
+                                        (isfinite(mvy) ? mvy : 1.0f) * env_mv_sign_y, 0.0f)) {
+                            if (!cb_retain) cb_retain = [NSMutableArray new];
+                            id<MTLTexture> laid = mfx_ensure_private_tex(
+                                &drop_depth_tex, &drop_depth_w, &drop_depth_h, &drop_depth_fmt, &drop_depth_usage,
+                                depth_tex.width, depth_tex.height, MTLPixelFormatR32Float,
+                                MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, cb_retain);
+                            if (laid) {
+                                M4_PREP_DISPATCH();
+                                if (ok) {
+                                    if (compute_dirty) {
+                                        [ce4 barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
+                                                     visibilityOptions:MTL4VisibilityOptionDevice];
+                                    }
+                                    [ce4 setComputePipelineState:drop_pso[deep_r32f ? 1 : 0]];
+                                    M4_RESET_C();
+                                    [at_c setTexture:depth_tex.gpuResourceID atIndex:0];
+                                    [at_c setTexture:motion_tex.gpuResourceID atIndex:1];
+                                    [at_c setTexture:laid.gpuResourceID atIndex:2];
+                                    [at_c setAddress:M4_TLAB(&da, sizeof(da)) atIndex:0];
+                                    [ce4 dispatchThreadgroups:MTLSizeMake((in_w + 7) / 8, (in_h + 7) / 8, 1)
+                                        threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                                    [ce4 barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
+                                                 visibilityOptions:MTL4VisibilityOptionDevice];
+                                    ce4_stages_dirty |= MTLStageDispatch;
+                                    compute_dirty = 1;
+                                    [cb_retain addObject:laid];
+                                    mfx_depth = laid;
+                                    want_mfx.depth_fmt = MTLPixelFormatR32Float;
+                                }
+                            }
+                        }
+                        id<MTL4FXTemporalScaler> ts4 = (id<MTL4FXTemporalScaler>)mtl4_get_temporal_scaler(want_mfx, &cb_retain, &just_created);
                         if (ts4) {
                             MTLTextureUsage req_reactive = 0;
                             if (use_reactive) {
@@ -3018,7 +3060,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                                 }
                             }
                             int usage_ok = ((color_view.usage & ts4.colorTextureUsage) == ts4.colorTextureUsage)
-                                && ((depth_tex.usage & ts4.depthTextureUsage) == ts4.depthTextureUsage)
+                                && ((mfx_depth.usage & ts4.depthTextureUsage) == ts4.depthTextureUsage)
                                 && ((motion_tex.usage & ts4.motionTextureUsage) == ts4.motionTextureUsage)
                                 && (!use_reactive || (reactive_tex.usage & req_reactive) == req_reactive);
                             if (!cb_retain) cb_retain = [NSMutableArray new];
@@ -3086,7 +3128,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                                 M4_END_CE4();
                                 M4_END_R4();
                                 ts4.colorTexture = temporal_color;
-                                ts4.depthTexture = depth_tex;
+                                ts4.depthTexture = mfx_depth;
                                 ts4.motionTexture = motion_tex;
                                 ts4.outputTexture = out_tex;
                                 ts4.exposureTexture = auto_exp ? nil : exp_r16;
