@@ -111,6 +111,13 @@ fn launcher_value(def: &options::Setting) -> Option<String> {
         Target::FrameGenerationClean => env("WINMAC_METALFX_FG_CLEAN")?,
         Target::PresentFilter => env("WINMAC_METAL_PRESENT_FILTER")?,
         Target::FrameCounter => env("WINMAC_METAL_FPS_OVERLAY")?,
+        Target::HudStyle => match env("WINMAC_METAL_HUD_STYLE")?.to_ascii_lowercase().as_str() {
+            "classic" | "compact" => "compact".to_owned(),
+            "off" => "off".to_owned(),
+            _ => "graph".to_owned(),
+        },
+        Target::HudScale => env("WINMAC_METAL_HUD_SCALE")?,
+        Target::ShadowLift => env("WINMAC_AMBIENT_FLOOR")?,
         Target::FrameRate => env("WINMAC_FRAME_RATE")?,
         Target::DetailDistance => crate::population::draw_scale().unwrap_or(1.0).to_string(),
         Target::FirstPerson => env("WINMAC_FIRST_PERSON")?,
@@ -230,6 +237,9 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FrameGenerationClean => live::ask(Live::FrameGenerationClean, number),
         Target::PresentFilter => live::ask(Live::PresentFilter, number),
         Target::FrameCounter => live::ask(Live::FrameCounter, number),
+        Target::HudStyle => live::ask(Live::HudStyle, number),
+        Target::HudScale => live::ask(Live::HudScale, number),
+        Target::ShadowLift => live::ask_ambient_floor(value.map(|v| v as f32)),
         Target::Hdr(tune) => {
             winmac_gpu::hdr::ask(tune, value);
             if tune == winmac_gpu::hdr::Tune::Output {
@@ -434,7 +444,7 @@ fn ours_status(target: Target) -> String {
             Some(fps) => format!("Current target limit: {fps} FPS. Press Enter to switch."),
             None => "Current limit: title default. Press Enter for Cool 24 FPS.".to_owned(),
         },
-        Target::FrameCounter => String::new(),
+        Target::FrameCounter | Target::HudStyle | Target::HudScale | Target::ShadowLift => String::new(),
     }
 }
 

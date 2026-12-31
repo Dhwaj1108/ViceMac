@@ -28,6 +28,12 @@ pub enum Target {
     /// The frame-rate counter in the window's corner (`winmac_gpu::live`):
     /// 0 off, 1 on.
     FrameCounter,
+    /// ViceMac HUD style (`winmac_gpu::live`): 0 full graph, 1 compact pill, 2 off (also F9).
+    HudStyle,
+    /// ViceMac HUD scale (`winmac_gpu::live`): 1..=6 half-points per glyph pixel.
+    HudScale,
+    /// Live shadow floor override (`WINMAC_AMBIENT_FLOOR`, `winmac_gpu::live::ask_ambient_floor`).
+    ShadowLift,
     /// The title's own frame-rate limit (its settings block, `video.frameRateLimit`): frames a second,
     /// from which the title makes its frame interval and its game clock's least step.
     FrameRate,
@@ -211,6 +217,33 @@ pub const SETTINGS: &[Setting] = &[
         about: "The counter in the window's top left corner, all of it: the frame rate and frame time (with frame generation making frames, the rate shown, marked FG), the Mac's CPU and the program's memory, and while Metal pipelines are being built, how many are pending and done.",
         target: Target::FrameCounter,
         choices: SWITCH,
+        when: When::Now,
+    },
+    Setting {
+        key: "hud_style",
+        page: Page::Picture,
+        label: "HUD style",
+        about: "ViceMac overlay style: full Hi-Fi oscilloscope graph, compact pill, or off. Press F9 in-game to cycle live.",
+        target: Target::HudStyle,
+        choices: &[c("graph", 0.0), c("compact", 1.0), c("off", 2.0)],
+        when: When::Now,
+    },
+    Setting {
+        key: "hud_scale",
+        page: Page::Picture,
+        label: "HUD scale",
+        about: "Size of the ViceMac HUD overlay (1 smallest to 6 largest; default 2).",
+        target: Target::HudScale,
+        choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0), c("5", 5.0), c("6", 6.0)],
+        when: When::Now,
+    },
+    Setting {
+        key: "shadow_lift",
+        page: Page::Picture,
+        label: "Shadow lift",
+        about: "Minimum indirect light floor for shadowed roofs, bridges, signs, and car sides (live, 0 GPU cost).",
+        target: Target::ShadowLift,
+        choices: &[c("0.28", 0.28), c("0.55", 0.55), c("0.85", 0.85), c("1", 1.0), c("1.25", 1.25)],
         when: When::Now,
     },
     Setting {

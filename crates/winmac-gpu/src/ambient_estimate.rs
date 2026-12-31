@@ -189,10 +189,24 @@ fn mix() -> [f32; 4] {
     *SET.get_or_init(|| set::mix(var("WINMAC_AMBIENT_MIX").as_deref()))
 }
 
+/// Runtime override for `WINMAC_AMBIENT_FLOOR` (bits of f32; `u32::MAX` = env default).
+static FLOOR_OVERRIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+pub(crate) fn ask_floor(share: Option<f32>) {
+    let bits = share
+        .filter(|s| s.is_finite() && *s >= 0.0)
+        .map_or(u32::MAX, f32::to_bits);
+    FLOOR_OVERRIDE.store(bits, Ordering::Release);
+}
+
 /// The floor: the least any texel gets, as a share of the constant
 /// stand-in's light (`WINMAC_AMBIENT_FLOOR`, `set::floor`; 0: none).
 fn floor_share() -> f32 {
     static SET: OnceLock<f32> = OnceLock::new();
+    let over = FLOOR_OVERRIDE.load(Ordering::Acquire);
+    if over != u32::MAX {
+        return f32::from_bits(over);
+    }
     *SET.get_or_init(|| set::floor(var("WINMAC_AMBIENT_FLOOR").as_deref()))
 }
 

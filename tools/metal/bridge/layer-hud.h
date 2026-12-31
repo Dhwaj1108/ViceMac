@@ -8,6 +8,41 @@
 // `WINMAC_METAL_QUIT_KEY=1` makes Command-Q end the game at once (`_exit`; the launcher's wrappers see the process end
 // and tidy up), where Wine's own Quit asks the title, which may not answer. Unsaved progress is lost, as with a force
 // quit. Main thread only.
+// F9 cycles the live HUD mode: Full Hi-Fi Graph (0) -> Compact Pill (1) -> Off (2) -> Full Graph (0).
+static _Atomic int hud_style_live = -1; // -1: read env, 0: pro graph, 1: compact classic, 2: off
+static _Atomic int hud_scale_live = 0;  // 0: env/auto (2.0), 1..6: live scale override
+
+static int hud_style_env(void)
+{
+    const char *st = getenv("WINMAC_METAL_HUD_STYLE");
+    return (st && strcmp(st, "classic") == 0) ? 1 : 0;
+}
+
+static int hud_mode_now(void)
+{
+    int live = atomic_load_explicit(&hud_style_live, memory_order_relaxed);
+    return (live >= 0 && live <= 2) ? live : hud_style_env();
+}
+
+static void install_hud_key_main(void)
+{
+    static int installed;
+    if (installed) return;
+    installed = 1;
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+        // kVK_F9 = 101, ignore modifiers (except function key bit that Mac keyboards set for F9).
+        if (event.keyCode == 101 && !(mods & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift))) {
+            int cur = hud_mode_now();
+            int next = (cur + 1) % 3;
+            atomic_store_explicit(&hud_style_live, next, memory_order_relaxed);
+            fprintf(stderr, "winmac_metal: F9 HUD mode -> %s\n", next == 0 ? "full graph" : next == 1 ? "compact" : "off");
+            return nil;
+        }
+        return event;
+    }];
+}
+
 static void install_quit_key_main(void)
 {
     static int installed;
@@ -89,6 +124,7 @@ static NTSTATUS make_layer(void *p)
                 sync_arm64_metal_view(metal_view);
 #endif
                 install_quit_key_main();
+                install_hud_key_main();
                 install_mouse_monitor_main();
             });
         }
@@ -123,10 +159,11 @@ struct fps_hud_uniform {
     uint32_t count0, fps_chars, count1, count2;
     uint32_t count3, bar_on;
     float bar_frac, bar_w;
+    uint32_t count4, pad0, pad1, pad2;
     float meters[4];       // [cpu_frac, ram_frac, thermal_norm (0..1), fg_factor (0=off, 2/3/4=FG)]
     float graph_stats[4];  // [head_idx, sample_count, scale_max_ms, fg_active (0/1)]
     float graph_ms[48];    // ring buffer of last 48 frame times (ms)
-    uint8_t chars[128];    // 4 rows x 32 glyphs
+    uint8_t chars[160];    // 5 rows x 32 glyphs
 };
 static id<MTLRenderPipelineState> fg_guard_pipeline, fg_edge_pipeline, fg_guard_split_pipeline, fg_edge_split_pipeline, fg_moved_pipeline, fg_moved_split_pipeline;
 // `out_colour()`: what an SDR colour is on the layer; the colour itself unless hdr.h's OUT_COLOUR_SOURCE comes
@@ -345,12 +382,13 @@ static NSString *const PRESENT_SOURCE = @
     "    uint count0, fps_chars, count1, count2;\n"
     "    uint count3, bar_on;\n"
     "    float bar_frac, bar_w;\n"
+    "    uint count4, pad0, pad1, pad2;\n"
     "    float4 meters;\n"
     "    float4 graph_stats;\n"
     "    float graph_ms[48];\n"
-    "    uchar chars[128];\n"
+    "    uchar chars[160];\n"
     "};\n"
-    "constant uchar kHudGlyphs[55][7] = {\n"
+    "constant uchar kHudGlyphs[56][7] = {\n"
     "    {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E},\n" // 0
     "    {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E},\n" // 1
     "    {0x0E,0x11,0x01,0x06,0x08,0x10,0x1F},\n" // 2
@@ -406,6 +444,7 @@ static NSString *const PRESENT_SOURCE = @
     "    {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E},\n" // 52: B
     "    {0x11,0x12,0x14,0x18,0x14,0x12,0x11},\n" // 53: K
     "    {0x1E,0x11,0x11,0x11,0x11,0x11,0x1E},\n" // 54: D
+    "    {0x10,0x08,0x04,0x02,0x04,0x08,0x10},\n" // 55: >
     "};\n"
     // The glyph cell at `gp` (glyph pixels from the text's corner): its row (10 glyph pixels apart), its index in the
     // row and its raw code, with `ry` the cell's line (-1 to 8: a chip reaches a pixel above and below the glyph).
@@ -424,13 +463,14 @@ static NSString *const PRESENT_SOURCE = @
     "}\n"
     "static inline bool hud_cell_pro(int2 gp, constant FpsHud &h, thread uint &row_out, thread uint &ci_out, thread int &ry_out, thread uchar &raw_out) {\n"
     "    if (gp.x < 0) return false;\n"
-    "    uint row = 4u; int ry = -99;\n"
+    "    uint row = 5u; int ry = -99;\n"
     "    if (gp.y >= -1 && gp.y <= 7)       { row = 0u; ry = gp.y; }\n"
     "    else if (gp.y >= 10 && gp.y <= 18) { row = 1u; ry = gp.y - 11; }\n"
     "    else if (gp.y >= 48 && gp.y <= 56) { row = 2u; ry = gp.y - 49; }\n"
     "    else if (gp.y >= 58 && gp.y <= 66) { row = 3u; ry = gp.y - 59; }\n"
+    "    else if (gp.y >= 68 && gp.y <= 76) { row = 4u; ry = gp.y - 69; }\n"
     "    else return false;\n"
-    "    uint cnt = row == 0u ? h.count0 : row == 1u ? h.count1 : row == 2u ? h.count2 : h.count3;\n"
+    "    uint cnt = row == 0u ? h.count0 : row == 1u ? h.count1 : row == 2u ? h.count2 : row == 3u ? h.count3 : h.count4;\n"
     "    uint ci = uint(gp.x) / 6u;\n"
     "    if (ci >= cnt) return false;\n"
     "    row_out = row; ci_out = ci; ry_out = ry;\n"
@@ -440,7 +480,7 @@ static NSString *const PRESENT_SOURCE = @
     "static inline bool hud_lit(int2 gp, int ry, uchar raw) {\n"
     "    uint gx = uint(gp.x) % 6u;\n"
     "    uchar g = raw & 0x3Fu;\n"
-    "    if (ry < 0 || ry >= 7 || gx >= 5u || g >= 55u) return false;\n"
+    "    if (ry < 0 || ry >= 7 || gx >= 5u || g >= 56u) return false;\n"
     "    return ((kHudGlyphs[g][ry] >> (4u - gx)) & 1u) != 0u;\n"
     "}\n"
     "static inline float3 vicemac_grad(float t) {\n"
@@ -559,6 +599,8 @@ static NSString *const PRESENT_SOURCE = @
     "            int ring = (head - 1 - age + 96) % 48;\n"
     "            float ms = h.graph_ms[ring];\n"
     "            float bh = clamp(ms / scale_max, 0.02, 1.0);\n"
+    "            // Tequila-style hitch tick marker along the top edge for frames > 50 ms.\n"
+    "            if (ms > 50.0 && gy >= 0.90) return float4(out_colour(float3(1.00, 0.85, 0.95)), 0.98 * edge_a);\n"
     "            if (gy <= bh) {\n"
     "                float3 bc = frame_ms_color(ms);\n"
     "                float crest = smoothstep(bh - 0.11, bh - 0.02, gy);\n"
@@ -585,15 +627,15 @@ static NSString *const PRESENT_SOURCE = @
     "                float3 bc = vicemac_grad(float(ci) / 6.0);\n"
     "                return float4(out_colour(bc), 1.0 * edge_a);\n"
     "            }\n"
-    "            float3 fg = (row == 2u && h.bar_on != 0u) ? float3(1.00, 0.80, 0.30)\n"
-    "                      : (row == 3u && h.bar_on != 0u) ? float3(1.00, 0.80, 0.30)\n"
+    "            float3 fg = (h.bar_on != 0u && row >= 3u) ? float3(1.00, 0.80, 0.30)\n"
+    "                      : (row == 2u) ? float3(0.72, 0.86, 1.00)\n"
     "                      : float3(0.94, 0.96, 0.99);\n"
-    "            if (is_dim) fg = (h.bar_on != 0u && row >= 2u) ? float3(0.76, 0.64, 0.42) : float3(0.54, 0.60, 0.72);\n"
+    "            if (is_dim) fg = (h.bar_on != 0u && row >= 3u) ? float3(0.76, 0.64, 0.42) : float3(0.54, 0.60, 0.72);\n"
     "            return float4(out_colour(fg), 0.99 * edge_a);\n"
     "        }\n"
     "    }\n"
-    "    // Bottom telemetry strip (gpf.y in [68.5, 71.5]): pipeline bar when compiling, else CPU / RAM / HEAT gauges\n"
-    "    if (gpf.y >= 68.5 && gpf.y < 71.5 && gpf.x >= 0.0 && gpf.x < inner_w) {\n"
+    "    // Bottom telemetry strip (gpf.y in [78.5, 81.5]): pipeline bar when compiling, else CPU / RAM / HEAT gauges\n"
+    "    if (gpf.y >= 78.5 && gpf.y < 81.5 && gpf.x >= 0.0 && gpf.x < inner_w) {\n"
     "        if (h.bar_on != 0u) {\n"
     "            bool full = gpf.x < inner_w * h.bar_frac;\n"
     "            return full ? float4(out_colour(float3(1.00, 0.80, 0.30)), 0.96 * edge_a)\n"
@@ -651,7 +693,9 @@ static int fps_overlay_on = -1;
 static int fps_overlay_enabled(void)
 {
     if (fps_overlay_on < 0) fps_overlay_on = fps_overlay_env();
-    return fps_overlay_on;
+    int live = atomic_load_explicit(&hud_style_live, memory_order_relaxed);
+    if (live == 2) return 0;
+    return fps_overlay_on || (live == 0 || live == 1);
 }
 
 static uint8_t hud_char_code(char ch)
@@ -703,6 +747,7 @@ static uint8_t hud_char_code(char ch)
     case 'B': return 52;
     case 'K': return 53;
     case 'D': return 54;
+    case '>': return 55;
     default:  return 11;
     }
 }
@@ -773,11 +818,8 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, int fg_armed)
     static float graph_ms[48];
     static int graph_head = 0, graph_cnt = 0;
     static double total_ram_gb = 0.0;
-    static int hud_style = -1;
-    if (hud_style < 0) {
-        const char *st = getenv("WINMAC_METAL_HUD_STYLE");
-        hud_style = (st && strcmp(st, "classic") == 0) ? 0 : 1;
-    }
+    int hud_mode = hud_mode_now();
+    int hud_style = (hud_mode == 1) ? 0 : 1;
     if (total_ram_gb <= 0.0) {
         uint64_t mem = 0; size_t mlen = sizeof(mem);
         if (sysctlbyname("hw.memsize", &mem, &mlen, NULL, 0) == 0 && mem > 0)
@@ -856,18 +898,27 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, int fg_armed)
         disp_thermal = thermal;
     }
 
-    // Rolling min/avg/max from the 48-frame ring for live telemetry (100% real data).
-    float g_min = 999.9f, g_max = 0.0f, g_sum = 0.0f;
+    // Rolling min/avg/max + true 1% low (2nd worst frame when >= 16 samples, else worst) from the 48-frame ring.
+    float g_min = 999.9f, g_max = 0.0f, g_sum = 0.0f, g_p99 = 0.0f;
+    float sorted[48];
     for (int i = 0; i < graph_cnt; i++) {
         float v = graph_ms[i];
+        sorted[i] = v;
         if (v < g_min) g_min = v;
         if (v > g_max) g_max = v;
         g_sum += v;
     }
+    for (int i = 1; i < graph_cnt; i++) {
+        float key = sorted[i];
+        int j = i - 1;
+        while (j >= 0 && sorted[j] > key) { sorted[j + 1] = sorted[j]; j--; }
+        sorted[j + 1] = key;
+    }
+    if (graph_cnt > 0) g_p99 = sorted[graph_cnt >= 16 ? graph_cnt - 2 : graph_cnt - 1];
     float g_avg = graph_cnt > 0 ? g_sum / (float)graph_cnt : (disp_ms >= 0.0 ? (float)disp_ms : 0.0f);
-    if (graph_cnt == 0) g_min = g_max = 0.0f;
+    if (graph_cnt == 0) g_min = g_max = g_p99 = 0.0f;
     float scale_max = g_max > 55.0f ? (g_max > 90.0f ? 100.0f : ceilf(g_max / 10.0f) * 10.0f) : 55.0f;
-    float low_fps = g_max > 0.1f ? (1000.0f / g_max) : 0.0f;
+    float low_fps = g_p99 > 0.1f ? (1000.0f / g_p99) : 0.0f;
     int fg_fac = fg_armed ? fg_factor_now() : 0;
 
     // Rows are text with '\x01' dim, '\x02' status chip, and '\x03' ViceMac neon gradient.
@@ -968,31 +1019,44 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, int fg_armed)
     }
 
     memset(hud, 0, sizeof(*hud));
-    const char *rows[4];
-    char pro_r1[48], pro_r2[48];
+    const char *rows[5];
+    char pro_r1[48], pro_r2[48], pro_r3[48];
     if (hud_style == 0) {
-        rows[0] = row0; rows[1] = row1; rows[2] = row2; rows[3] = row3;
+        rows[0] = row0; rows[1] = row1; rows[2] = row2; rows[3] = row3; rows[4] = "";
     } else {
         double rf = disp_fps >= 0.0 ? (disp_fps > 999.9 ? 999.9 : disp_fps) : 0.0;
         if (disp_shown >= 0.0)
-            snprintf(pro_r1, sizeof(pro_r1), "\x01RAW\x01 %4.1f\x01 | LO\x01 %4.1f | %dx FG", rf, low_fps, fg_fac >= 2 ? fg_fac : 2);
+            snprintf(pro_r1, sizeof(pro_r1), "\x01RAW\x01 %4.1f\x01 | 1%%L\x01 %4.1f | %dx FG", rf, low_fps, fg_fac >= 2 ? fg_fac : 2);
         else if (fg_armed)
-            snprintf(pro_r1, sizeof(pro_r1), "\x01RAW\x01 %4.1f\x01 | LO\x01 %4.1f | IDLE", rf, low_fps);
+            snprintf(pro_r1, sizeof(pro_r1), "\x01RAW\x01 %4.1f\x01 | 1%%L\x01 %4.1f | IDLE", rf, low_fps);
         else
-            snprintf(pro_r1, sizeof(pro_r1), "\x01NATIVE | LO\x01 %4.1f | FG OFF", low_fps);
+            snprintf(pro_r1, sizeof(pro_r1), "\x01NATIVE | 1%%L\x01 %4.1f | FG OFF", low_fps);
+        // VODKA-style live resolution + GPU VRAM line from real Metal APIs.
+        u64 pic = atomic_load_explicit(&picture_size, memory_order_relaxed);
+        unsigned pw = (unsigned)(pic >> 32), ph = (unsigned)(pic & 0xFFFFFFFFu);
+        double vram_gb = device ? (double)device.currentAllocatedSize / 1073741824.0 : 0.0;
+        double ws_gb = device ? (double)device.recommendedMaxWorkingSetSize / 1073741824.0 : 0.0;
+        const char *um = getenv("WINMAC_UPSCALER_MODE");
+        if (um && um[0] && pw > 0 && ph > 0)
+            snprintf(pro_r2, sizeof(pro_r2), "%s>%up\x01 | V\x01 %3.1f/%3.1fG", um, ph, vram_gb, ws_gb);
+        else if (pw > 0 && ph > 0)
+            snprintf(pro_r2, sizeof(pro_r2), "%ux%u\x01 | V\x01 %3.1f/%3.1fG", pw, ph, vram_gb, ws_gb);
+        else
+            snprintf(pro_r2, sizeof(pro_r2), "VRAM\x01 %4.1f / %4.1fG", vram_gb, ws_gb);
         rows[0] = row0;
         rows[1] = pro_r1;
+        rows[2] = pro_r2;
         if (compiling && sess_start != 0) {
-            rows[2] = row2;
-            rows[3] = row3;
+            rows[3] = row2;
+            rows[4] = row3;
         } else {
-            snprintf(pro_r2, sizeof(pro_r2), "\x01" "AVG\x01 %4.1f\x01 | LO\x01 %4.1f\x01 | HI\x01 %4.1f", g_avg, g_min, g_max);
-            rows[2] = pro_r2;
-            rows[3] = row1;
+            snprintf(pro_r3, sizeof(pro_r3), "\x01" "AVG\x01 %4.1f\x01 | LO\x01 %4.1f\x01 | HI\x01 %4.1f", g_avg, g_min, g_max);
+            rows[3] = pro_r3;
+            rows[4] = row1;
         }
     }
-    uint32_t lens[4] = { 0, 0, 0, 0 };
-    for (int r = 0; r < 4; r++) {
+    uint32_t lens[5] = { 0, 0, 0, 0, 0 };
+    for (int r = 0; r < 5; r++) {
         int dim = 0, chip = 0, brand = 0;
         for (const char *c = rows[r]; *c && lens[r] < 32; c++) {
             if (*c == '\x01') { dim = !dim; continue; }
@@ -1010,17 +1074,19 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, int fg_armed)
     hud->count1 = lens[1];
     hud->count2 = lens[2];
     hud->count3 = lens[3];
+    hud->count4 = lens[4];
 
     uint32_t max_len = hud_style == 0 ? 1u : 30u;
-    for (int r = 0; r < 4; r++) if (lens[r] > max_len) max_len = lens[r];
-    // WINMAC_METAL_HUD_SCALE=1 to 6 in half-points per glyph pixel. Default to one point.
+    for (int r = 0; r < 5; r++) if (lens[r] > max_len) max_len = lens[r];
+    // WINMAC_METAL_HUD_SCALE=1 to 6 in half-points per glyph pixel (or live fn+F10 override).
     static float sc_env = -1.0f;
     if (sc_env < 0.0f) {
         const char *e = getenv("WINMAC_METAL_HUD_SCALE");
         int v = e ? atoi(e) : 0;
         sc_env = (v >= 1 && v <= 6) ? (float)v : 0.0f;
     }
-    float sc = sc_env > 0.0f ? sc_env : 2.0f;
+    int sc_live = atomic_load_explicit(&hud_scale_live, memory_order_relaxed);
+    float sc = (sc_live >= 1 && sc_live <= 6) ? (float)sc_live : (sc_env > 0.0f ? sc_env : 2.0f);
     float text_w = (float)(max_len * 6u - 1u);
     hud->bar_on = (compiling && sess_start != 0) ? 1u : 0u;
     hud->bar_frac = bar_frac;
@@ -1039,9 +1105,9 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, int fg_armed)
         box_w = (text_w + 10.0f) * sc;
         box_h = ((lens[2] > 0 ? 41.0f : 17.0f) + 6.0f) * sc;
     } else {
-        // Padding 7 left + 7 right, 5 top + 5 bottom; graph 20.5..45.5; gauges 68.5..71.5.
+        // Padding 7 left + 7 right, 5 top + 5 bottom; graph 20.5..45.5; row 4 ends 76; gauges 78.5..81.5.
         box_w = (text_w + 14.0f) * sc;
-        box_h = (71.5f + 10.0f) * sc;
+        box_h = (81.5f + 10.0f) * sc;
     }
     float margin = 6.0f * sc;
     hud->rect[0] = margin;

@@ -1752,6 +1752,18 @@ static NTSTATUS panel(void *p)
             fg_clean_on = a->value >= 2 ? fg_clean_env() : a->value != 0;
             a->value = fg_clean_on;
             a->ok = 1;
+        } else if (a->op == 2 && a->slot == 4) {
+            // HUD style: 0=graph, 1=compact, 2=off, 3=env default.
+            int want = a->value >= 3 ? -1 : (int)a->value;
+            atomic_store_explicit(&hud_style_live, want, memory_order_relaxed);
+            a->value = (uint64_t)hud_mode_now();
+            a->ok = 1;
+        } else if (a->op == 2 && a->slot == 5) {
+            // HUD scale: 0=env/auto, 1..6 = half-points per glyph pixel.
+            int want = (a->value >= 1 && a->value <= 6) ? (int)a->value : 0;
+            atomic_store_explicit(&hud_scale_live, want, memory_order_relaxed);
+            a->value = (uint64_t)want;
+            a->ok = 1;
         }
     }
     return 0;

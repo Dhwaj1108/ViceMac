@@ -20,9 +20,13 @@ pub enum Live {
     PresentFilter = 2,
     /// Frame interpolation's mended motion vectors and real camera: 0 off, 1 on.
     FrameGenerationClean = 3,
+    /// HUD overlay mode: 0 full Hi-Fi graph, 1 compact pill, 2 off, 3 env default.
+    HudStyle = 4,
+    /// HUD overlay scale: 1..6 half-points per glyph pixel, 0 env/auto.
+    HudScale = 5,
 }
 
-const OPTIONS: usize = 4;
+const OPTIONS: usize = 6;
 /// Nothing asked, or nothing answered yet.
 const NONE: u32 = u32::MAX;
 
@@ -40,7 +44,8 @@ impl Live {
         match self {
             Live::FrameGeneration => 4,
             Live::FrameCounter | Live::FrameGenerationClean => 2,
-            Live::PresentFilter => 3,
+            Live::PresentFilter | Live::HudStyle => 3,
+            Live::HudScale => 0,
         }
     }
 }
@@ -79,6 +84,14 @@ pub fn reset_refused() -> Option<String> {
     return crate::metal::governor::reset_refusal();
     #[cfg(not(windows))]
     None
+}
+
+/// Overrides `WINMAC_AMBIENT_FLOOR` live from the F10 settings menu (`None`: env default).
+pub fn ask_ambient_floor(share: Option<f32>) {
+    #[cfg(windows)]
+    crate::ambient_estimate::ask_floor(share);
+    #[cfg(not(windows))]
+    let _ = share;
 }
 
 /// Whether anything asked waits for the bridge.
