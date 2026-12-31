@@ -24,6 +24,8 @@ xattr -cr /Applications/ViceMac.app
 ```
 
 - **Auto-scans** `~/Games`, `~/Downloads`, `~/Desktop`, `~/Documents`, and external SSDs for `game_scarlett_master.exe` + `shaders.rpf` (or click **Browse…**) and launches your selected preset (`Balanced Daily 2x FG`, `Max Quality Native`, `120 FG Showcase 4x FG`, or `Low Latency`).
+- **1-click Runtime Setup & Rosetta fallback:** automatically checks for **Native ARM64 Wine** (`setup-arm64.sh` + GPTK 4.0 beta 4 link) and **Rosetta Wine** (`setup.sh` fallback toggle) right on the Home screen so new users don't hit `ARM64 Wine not found`.
+- **In-app Auto-Updater (`v0.1.23+`):** checks GitHub Releases on launch and lets you click **Update App Now** to download, swap, and restart `ViceMac.app` in place.
 - **Built-in 1-click Mods installer:** pulls the latest official **Kerosene + ViceHook** release directly from `ACDevkit/Kerosene` (with SHA-256 verification and automatic `storage_hook=0` fix — no proprietary mod binaries bundled in Git). Also supports offline **Import Zip / Folder…**.
 - *(Or build from source: `bash tools/macos/vicemac-app/build.sh`.)*
 

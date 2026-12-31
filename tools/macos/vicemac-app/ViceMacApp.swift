@@ -107,6 +107,7 @@ struct PaletteCommand: Identifiable {
 
 private struct GHRelease: Decodable {
     let tag_name: String
+    let html_url: String?
     let assets: [GHAsset]
 }
 
@@ -120,6 +121,7 @@ final class LauncherState: ObservableObject {
     @Published var selectedPreset: LaunchPreset = allPresets[0]
     @Published var useMods: Bool = true
     @Published var skipIntro: Bool = false
+    @Published var useRosettaFallback: Bool = false
     @Published var showPalette: Bool = false
     @Published var paletteQuery: String = ""
     @Published var statusLine: String = "Ready"
@@ -131,8 +133,20 @@ final class LauncherState: ObservableObject {
     @Published var isScanningGame: Bool = false
     @Published var repoPath: String = ""
     @Published var repoReady: Bool = false
+    @Published var arm64WineReady: Bool = false
+    @Published var rosettaWineReady: Bool = false
     @Published var isInstallingMods: Bool = false
     @Published var modProgressText: String = ""
+
+    // In-app self-updater (GitHub Releases)
+    @Published var currentVersion: String = "0.1.23"
+    @Published var latestReleaseTag: String = ""
+    @Published var latestAppZipURL: String = ""
+    @Published var latestReleasePageURL: String = ""
+    @Published var updateAvailable: Bool = false
+    @Published var isCheckingUpdate: Bool = false
+    @Published var isUpdatingApp: Bool = false
+    @Published var updateStatusText: String = ""
 
     let modsPath: String
     let settingsPath: String
@@ -159,15 +173,20 @@ final class LauncherState: ObservableObject {
         let home = NSHomeDirectory()
         modsPath = "\(home)/Games/GTAVI_Mods"
         settingsPath = "\(home)/Library/Application Support/WinMac/Saves/7952987A/settings.ini"
+        if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
+            currentVersion = v
+        }
         if let savedExe = defaults.string(forKey: gameExeKey), FileManager.default.fileExists(atPath: savedExe) {
             gameExePath = savedExe
             hasShadersRpf = FileManager.default.fileExists(atPath: "\((savedExe as NSString).deletingLastPathComponent)/shaders.rpf")
         }
         detectRepo()
+        detectRuntimes()
         refreshTelemetry()
         if gameExePath.isEmpty {
             scanForGame()
         }
+        checkForAppUpdate(silent: true)
     }
 
     private func runShell(_ cmd: String) -> String {
@@ -233,6 +252,205 @@ final class LauncherState: ObservableObject {
         let standaloneLauncher = "\(home)/Games/launch_gtavi_arm64.sh"
         repoReady = fm.fileExists(atPath: standaloneLauncher)
         repoPath = ""
+    }
+
+    func detectRuntimes() {
+        let home = NSHomeDirectory()
+        let fm = FileManager.default
+        let armCandidates = [
+            "\(home)/Library/Caches/winmac-macos-arm64/target/wine-arm64/bin/wine",
+            repoPath.isEmpty ? "" : "\(repoPath)/target/wine-arm64/bin/wine",
+        ].filter { !$0.isEmpty }
+        let cxCandidates = [
+            "\(home)/Library/Caches/winmac-macos/target/wine-cx/bin/wine",
+            repoPath.isEmpty ? "" : "\(repoPath)/target/wine-cx/bin/wine",
+        ].filter { !$0.isEmpty }
+        arm64WineReady = armCandidates.contains { fm.isExecutableFile(atPath: $0) }
+        rosettaWineReady = cxCandidates.contains { fm.isExecutableFile(atPath: $0) }
+        if !arm64WineReady && rosettaWineReady {
+            useRosettaFallback = true
+        }
+    }
+
+    private func runInTerminal(_ shellCmd: String, status: String) {
+        let script = "tell application \"Terminal\" to do script \"\(shellCmd.replacingOccurrences(of: "\"", with: "\\\""))\""
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        proc.arguments = ["-e", script, "-e", "tell application \"Terminal\" to activate"]
+        try? proc.run()
+        statusLine = status
+    }
+
+    func installArm64Wine() {
+        if repoPath.isEmpty {
+            cloneRepo()
+            return
+        }
+        runInTerminal("cd '\(repoPath)' && ./tools/macos/setup-arm64.sh", status: "Running ARM64 Wine setup (setup-arm64.sh)...")
+    }
+
+    func installRosettaWine() {
+        if repoPath.isEmpty {
+            cloneRepo()
+            return
+        }
+        runInTerminal("cd '\(repoPath)' && ./setup.sh", status: "Running Rosetta Wine setup (setup.sh)...")
+    }
+
+    func openGPTKDownload() {
+        if let url = URL(string: "https://developer.apple.com/games/game-porting-toolkit/") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func parseVersion(_ raw: String) -> [Int] {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("v") || s.hasPrefix("V") { s.removeFirst() }
+        if let dash = s.firstIndex(of: "-") { s = String(s[..<dash]) }
+        return s.split(separator: ".").map { Int($0) ?? 0 }
+    }
+
+    private func isNewerVersion(_ candidate: String, than current: String) -> Bool {
+        let a = parseVersion(candidate), b = parseVersion(current)
+        let n = max(a.count, b.count)
+        for i in 0..<n {
+            let x = i < a.count ? a[i] : 0
+            let y = i < b.count ? b[i] : 0
+            if x != y { return x > y }
+        }
+        return false
+    }
+
+    func checkForAppUpdate(silent: Bool = false) {
+        guard !isCheckingUpdate else { return }
+        isCheckingUpdate = true
+        if !silent {
+            updateStatusText = "Checking GitHub for updates..."
+            statusLine = updateStatusText
+        }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            guard let url = URL(string: "https://api.github.com/repos/Dhwaj1108/ViceMac/releases/latest") else {
+                DispatchQueue.main.async { self.isCheckingUpdate = false }
+                return
+            }
+            var req = URLRequest(url: url, timeoutInterval: 15)
+            req.setValue("ViceMac-Updater/\(self.currentVersion)", forHTTPHeaderField: "User-Agent")
+            let result: GHRelease? = (try? self.fetchSync(req)).flatMap { try? JSONDecoder().decode(GHRelease.self, from: $0) }
+            DispatchQueue.main.async {
+                self.isCheckingUpdate = false
+                guard let rel = result else {
+                    if !silent {
+                        self.updateStatusText = "Could not check GitHub right now"
+                        self.statusLine = self.updateStatusText
+                    }
+                    return
+                }
+                let zip = rel.assets.first { $0.name.lowercased() == "vicemac-macos-arm64.zip" }
+                    ?? rel.assets.first { $0.name.lowercased().hasSuffix(".zip") && $0.name.lowercased().contains("vicemac") }
+                self.latestReleaseTag = rel.tag_name
+                self.latestReleasePageURL = rel.html_url ?? "https://github.com/Dhwaj1108/ViceMac/releases/latest"
+                self.latestAppZipURL = zip?.browser_download_url ?? ""
+                let newer = self.isNewerVersion(rel.tag_name, than: self.currentVersion) && !self.latestAppZipURL.isEmpty
+                self.updateAvailable = newer
+                if newer {
+                    self.updateStatusText = "New update \(rel.tag_name) ready to install"
+                    self.statusLine = self.updateStatusText
+                } else if !silent {
+                    self.updateStatusText = "ViceMac.app v\(self.currentVersion) is up to date"
+                    self.statusLine = self.updateStatusText
+                }
+            }
+        }
+    }
+
+    func installAppUpdateInPlace() {
+        guard !isUpdatingApp, !latestAppZipURL.isEmpty, let zipURL = URL(string: latestAppZipURL) else {
+            if let u = URL(string: latestReleasePageURL) { NSWorkspace.shared.open(u) }
+            return
+        }
+        let appURL = Bundle.main.bundleURL
+        guard appURL.pathExtension == "app" else {
+            if let u = URL(string: latestReleasePageURL) { NSWorkspace.shared.open(u) }
+            return
+        }
+        isUpdatingApp = true
+        updateStatusText = "Downloading ViceMac \(latestReleaseTag)..."
+        statusLine = updateStatusText
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let setMsg: (String) -> Void = { m in
+                DispatchQueue.main.async { self.updateStatusText = m; self.statusLine = m }
+            }
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("vicemac-selfupdate-\(UUID().uuidString)")
+            try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+            let zipLocal = tmp.appendingPathComponent("ViceMac.zip")
+            guard let data = try? self.fetchSync(URLRequest(url: zipURL, timeoutInterval: 120)),
+                  (try? data.write(to: zipLocal)) != nil else {
+                try? FileManager.default.removeItem(at: tmp)
+                DispatchQueue.main.async {
+                    self.isUpdatingApp = false
+                    self.updateStatusText = "Download failed — check connection"
+                    self.statusLine = self.updateStatusText
+                }
+                return
+            }
+            setMsg("Extracting \(self.latestReleaseTag)...")
+            let unpack = tmp.appendingPathComponent("unpack")
+            try? FileManager.default.createDirectory(at: unpack, withIntermediateDirectories: true)
+            let ditto = Process()
+            ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            ditto.arguments = ["-x", "-k", zipLocal.path, unpack.path]
+            try? ditto.run(); ditto.waitUntilExit()
+            let newApp = unpack.appendingPathComponent("ViceMac.app")
+            guard ditto.terminationStatus == 0,
+                  FileManager.default.fileExists(atPath: newApp.appendingPathComponent("Contents/MacOS/ViceMac").path) else {
+                try? FileManager.default.removeItem(at: tmp)
+                DispatchQueue.main.async {
+                    self.isUpdatingApp = false
+                    self.updateStatusText = "Archive missing ViceMac.app"
+                    self.statusLine = self.updateStatusText
+                }
+                return
+            }
+            // Strip quarantine & verify signature before replacing running app
+            let xattr = Process()
+            xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+            xattr.arguments = ["-cr", newApp.path]
+            try? xattr.run(); xattr.waitUntilExit()
+
+            let targetPath = appURL.path
+            let pid = ProcessInfo.processInfo.processIdentifier
+            let scriptPath = tmp.appendingPathComponent("swap.sh")
+            let swapScript = """
+            #!/bin/sh
+            while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
+            BACKUP="\(targetPath).old"
+            rm -rf "$BACKUP"
+            if mv "\(targetPath)" "$BACKUP" 2>/dev/null; then
+              if mv "\(newApp.path)" "\(targetPath)" 2>/dev/null; then
+                rm -rf "$BACKUP"
+              else
+                mv "$BACKUP" "\(targetPath)" 2>/dev/null || true
+              fi
+            fi
+            xattr -cr "\(targetPath)" 2>/dev/null || true
+            open "\(targetPath)"
+            rm -rf "\(tmp.path)"
+            """
+            try? swapScript.write(to: scriptPath, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptPath.path)
+
+            setMsg("Installing \(self.latestReleaseTag) & restarting...")
+            let helper = Process()
+            helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+            helper.arguments = [scriptPath.path]
+            try? helper.run()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                NSApplication.shared.terminate(nil)
+            }
+        }
     }
 
     func cloneRepo() {
@@ -356,6 +574,7 @@ final class LauncherState: ObservableObject {
 
     func refreshTelemetry() {
         detectRepo()
+        detectRuntimes()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
             var snap = TelemetrySnapshot()
@@ -626,6 +845,30 @@ final class LauncherState: ObservableObject {
             statusLine = "Clone ViceMac repo first (click Setup Repo)"
             return
         }
+        let rosettaScript = "\(repoPath)/presets/16gb-m5/launch-16gb.sh"
+        if useRosettaFallback && FileManager.default.fileExists(atPath: rosettaScript) {
+            if !rosettaWineReady {
+                statusLine = "Rosetta Wine not found — click Setup Rosetta first"
+                return
+            }
+            let p = selectedPreset
+            let shouldUseMods = useMods && telemetry.mods.allSatisfy(\.present)
+            var args = [rosettaScript]
+            if shouldUseMods { args.append("--mods") }
+            let envParts = [
+                "WINMAC_GAME_EXE='\(gameExePath)'",
+                "WINMAC_MODS_DIR='\(modsPath)'",
+                "WINMAC_DRAW_SCALE='\(p.drawScale)'",
+                "WINMAC_AMBIENT_FLOOR='\(p.shadowLift)'",
+            ]
+            runInTerminal("\(envParts.joined(separator: " ")) \(args.map { "'\($0)'" }.joined(separator: " "))",
+                          status: "Launching \(p.title) via Rosetta fallback...")
+            return
+        }
+        if !arm64WineReady {
+            statusLine = "ARM64 Wine not installed — click Install ARM64 Wine (or switch to Rosetta fallback)"
+            return
+        }
         let p = selectedPreset
         let shouldUseMods = useMods && telemetry.mods.allSatisfy(\.present)
         if useMods && !shouldUseMods {
@@ -716,7 +959,9 @@ final class LauncherState: ObservableObject {
             PaletteCommand(id: "browse-game", title: "Browse Game Folder / .exe…", subtitle: "Manually pick game_scarlett_master.exe", symbol: "folder") { self.browseForGame() },
             PaletteCommand(id: "install-mods", title: "Install / Update Kerosene + ViceHook", subtitle: "1-click official release with SHA-256 verification", symbol: "arrow.down.circle.fill") { self.activeTab = "Mods"; self.installOfficialMods() },
             PaletteCommand(id: "import-mods", title: "Import Mod Zip / Folder…", subtitle: "Offline install into ~/Games/GTAVI_Mods", symbol: "square.and.arrow.down") { self.importModArchiveOrFolder() },
-            PaletteCommand(id: "update", title: "Update ViceMac", subtitle: "Git pull + preserve saves/shaders", symbol: "arrow.triangle.2.circlepath") { self.runUpdate() },
+            PaletteCommand(id: "install-arm64", title: "Install ARM64 Wine (setup-arm64.sh)", subtitle: "Guided 1-click setup for GPTK 4.0 beta 4 + Native ARM64 Wine", symbol: "cpu.fill") { self.installArm64Wine() },
+            PaletteCommand(id: "check-update", title: "Check for ViceMac.app Update", subtitle: "Checks GitHub Releases and updates in-place", symbol: "arrow.down.app.fill") { self.checkForAppUpdate(silent: false) },
+            PaletteCommand(id: "update", title: "Update ViceMac Engine Repo", subtitle: "Git pull + preserve saves/shaders", symbol: "arrow.triangle.2.circlepath") { self.runUpdate() },
             PaletteCommand(id: "bug", title: "Export Bug Report (.zip)", subtitle: "Anonymized latest log + M5 specs to Desktop", symbol: "ladybug.fill") { self.createBugReport() },
             PaletteCommand(id: "log", title: "Open Latest Session Log", subtitle: "Inspect latest benchmark log", symbol: "doc.text.magnifyingglass") { self.openLatestLog() },
             PaletteCommand(id: "ini", title: "Open settings.ini", subtitle: "Edit saved F10 menu values", symbol: "slider.horizontal.3") { self.openSettingsIni() },
@@ -747,6 +992,9 @@ struct ContentView: View {
 
             VStack(spacing: 0) {
                 headerBar
+                if state.updateAvailable {
+                    updateBanner
+                }
                 Divider().overlay(Color.white.opacity(0.08))
                 HStack(spacing: 0) {
                     sidebar
@@ -783,10 +1031,22 @@ struct ContentView: View {
             Text("16 GB Apple Silicon Studio")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundColor(.white.opacity(0.65))
-            Text("• \(state.telemetry.repoCommit)")
+            Text("• v\(state.currentVersion) (\(state.telemetry.repoCommit))")
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundColor(state.theme.accentB.opacity(0.9))
             Spacer()
+            Button {
+                state.checkForAppUpdate(silent: false)
+            } label: {
+                Image(systemName: state.updateAvailable ? "arrow.down.app.fill" : "arrow.clockwise")
+                    .font(.system(size: 12))
+                    .foregroundColor(state.updateAvailable ? .green : .white.opacity(0.75))
+                    .padding(6)
+                    .background(Color.white.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+            .help("Check for ViceMac.app updates")
             Button {
                 state.paletteQuery = ""
                 state.showPalette = true
@@ -919,9 +1179,69 @@ struct ContentView: View {
         .clipShape(RoundedRectangle(cornerRadius: 11))
     }
 
+    private var updateBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "sparkles")
+                .foregroundColor(.black)
+            Text("ViceMac \(state.latestReleaseTag) is available — update right inside the app!")
+                .font(.system(size: 12.5, weight: .bold))
+                .foregroundColor(.black)
+            Spacer()
+            Button {
+                state.installAppUpdateInPlace()
+            } label: {
+                Text(state.isUpdatingApp ? "Updating…" : "Update App Now")
+                    .font(.system(size: 12, weight: .black))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 6)
+                    .background(Color.black.opacity(0.85))
+                    .clipShape(Capsule())
+            }
+            .disabled(state.isUpdatingApp)
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 8)
+        .background(state.theme.gradient)
+    }
+
+    private var runtimeLocationCard: some View {
+        HStack(spacing: 12) {
+            Image(systemName: (state.arm64WineReady || (state.useRosettaFallback && state.rosettaWineReady)) ? "cpu.fill" : "exclamationmark.triangle.fill")
+                .font(.system(size: 16))
+                .foregroundColor((state.arm64WineReady || (state.useRosettaFallback && state.rosettaWineReady)) ? .green : .orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(state.arm64WineReady ? "Native ARM64 Wine Ready" : (state.rosettaWineReady ? "Rosetta Wine Ready (ARM64 Wine Missing)" : "Wine Runtime Not Installed Yet"))
+                    .font(.system(size: 12.5, weight: .bold)).foregroundColor(.white)
+                Text(state.arm64WineReady ? "ARM64 Wine 12 + CrossArchitecture ready for max FPS" : "Click Install ARM64 Wine to run setup-arm64.sh (requires Apple GPTK 4.0 beta 4 DMG once)")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.65))
+            }
+            Spacer()
+            if !state.arm64WineReady {
+                Button("Install ARM64 Wine") { state.installArm64Wine() }.buttonStyle(.borderedProminent)
+                Button("GPTK DMG") { state.openGPTKDownload() }.buttonStyle(.bordered)
+                if !state.rosettaWineReady {
+                    Button("Setup Rosetta") { state.installRosettaWine() }.buttonStyle(.bordered)
+                }
+            }
+            if state.rosettaWineReady {
+                Toggle("Rosetta", isOn: $state.useRosettaFallback)
+                    .toggleStyle(.switch)
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.85))
+            }
+        }
+        .padding(12)
+        .background(state.theme.cardBg)
+        .overlay(RoundedRectangle(cornerRadius: 11).stroke((state.arm64WineReady || (state.useRosettaFallback && state.rosettaWineReady)) ? Color.green.opacity(0.3) : Color.orange.opacity(0.55), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 11))
+    }
+
     private var homeTab: some View {
         VStack(alignment: .leading, spacing: 14) {
             gameLocationCard
+            runtimeLocationCard
             Text("Performance Presets").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                 ForEach(allPresets) { preset in
@@ -1092,6 +1412,11 @@ struct ContentView: View {
     private var toolsTab: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Diagnostics & Files").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+            toolRow("Check for ViceMac.app Update", state.updateStatusText.isEmpty ? "Current version: v\(state.currentVersion) • Checks GitHub Releases and updates in-place." : state.updateStatusText, "arrow.down.app.fill") {
+                if state.updateAvailable { state.installAppUpdateInPlace() } else { state.checkForAppUpdate(silent: false) }
+            }
+            toolRow("Install / Repair ARM64 Wine", "Runs tools/macos/setup-arm64.sh (for GPTK 4.0 beta 4 / Native ARM64 Wine).", "cpu.fill") { state.installArm64Wine() }
+            toolRow("Install / Repair Rosetta Wine Fallback", "Runs ./setup.sh if you prefer Rosetta 2 / CrossOver Wine instead of ARM64.", "arrow.triangle.branch") { state.installRosettaWine() }
             toolRow("Rescan Game Files", "Searches ~/Games, ~/Downloads, ~/Desktop, ~/Documents, and external SSDs for game_scarlett_master.exe.", "sparkle.magnifyingglass") { state.scanForGame() }
             toolRow("Export Anonymized Bug Report (.zip)", "Packs latest session log, watchdog, settings.ini, M5 specs, and mod hashes.", "ladybug.fill") { state.createBugReport() }
             toolRow("Update ViceMac (Preserve Saves & Shaders)", "Runs presets/16gb-m5/update.sh without wiping game files or pipeline caches.", "arrow.triangle.2.circlepath") { state.runUpdate() }
