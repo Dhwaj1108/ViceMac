@@ -118,12 +118,15 @@ static BOOL present_linear(int filter, id<MTLTexture> plane, id<MTLTexture> scal
 // (WinMac's: frame generation making frames).
 struct fps_hud_uniform {
     float rect[4];
-    float inv_target[4];
-    float color[4];
+    float inv_target[4];   // [inv_w, inv_h, sc, style (0=classic, 1=ViceMac pro)]
+    float color[4];        // primary FPS status color
     uint32_t count0, fps_chars, count1, count2;
     uint32_t count3, bar_on;
     float bar_frac, bar_w;
-    uint8_t chars[128];
+    float meters[4];       // [cpu_frac, ram_frac, thermal_norm (0..1), fg_factor (0=off, 2/3/4=FG)]
+    float graph_stats[4];  // [head_idx, sample_count, scale_max_ms, fg_active (0/1)]
+    float graph_ms[48];    // ring buffer of last 48 frame times (ms)
+    uint8_t chars[128];    // 4 rows x 32 glyphs
 };
 static id<MTLRenderPipelineState> fg_guard_pipeline, fg_edge_pipeline, fg_guard_split_pipeline, fg_edge_split_pipeline, fg_moved_pipeline, fg_moved_split_pipeline;
 // `out_colour()`: what an SDR colour is on the layer; the colour itself unless hdr.h's OUT_COLOUR_SOURCE comes
@@ -342,9 +345,12 @@ static NSString *const PRESENT_SOURCE = @
     "    uint count0, fps_chars, count1, count2;\n"
     "    uint count3, bar_on;\n"
     "    float bar_frac, bar_w;\n"
+    "    float4 meters;\n"
+    "    float4 graph_stats;\n"
+    "    float graph_ms[48];\n"
     "    uchar chars[128];\n"
     "};\n"
-    "constant uchar kHudGlyphs[45][7] = {\n"
+    "constant uchar kHudGlyphs[55][7] = {\n"
     "    {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E},\n" // 0
     "    {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E},\n" // 1
     "    {0x0E,0x11,0x01,0x06,0x08,0x10,0x1F},\n" // 2
@@ -390,6 +396,16 @@ static NSString *const PRESENT_SOURCE = @
     "    {0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00},\n" // 42: :
     "    {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F},\n" // 43: E
     "    {0x11,0x11,0x11,0x1F,0x11,0x11,0x11},\n" // 44: H
+    "    {0x11,0x11,0x11,0x11,0x11,0x0A,0x04},\n" // 45: V
+    "    {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E},\n" // 46: I
+    "    {0x11,0x11,0x11,0x15,0x15,0x1B,0x11},\n" // 47: W
+    "    {0x10,0x10,0x10,0x10,0x10,0x10,0x1F},\n" // 48: L
+    "    {0x11,0x19,0x15,0x13,0x11,0x11,0x11},\n" // 49: N
+    "    {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E},\n" // 50: O
+    "    {0x01,0x02,0x02,0x04,0x08,0x08,0x10},\n" // 51: /
+    "    {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E},\n" // 52: B
+    "    {0x11,0x12,0x14,0x18,0x14,0x12,0x11},\n" // 53: K
+    "    {0x1E,0x11,0x11,0x11,0x11,0x11,0x1E},\n" // 54: D
     "};\n"
     // The glyph cell at `gp` (glyph pixels from the text's corner): its row (10 glyph pixels apart), its index in the
     // row and its raw code, with `ry` the cell's line (-1 to 8: a chip reaches a pixel above and below the glyph).
@@ -406,11 +422,39 @@ static NSString *const PRESENT_SOURCE = @
     "    raw_out = h.chars[row * 32u + ci];\n"
     "    return true;\n"
     "}\n"
+    "static inline bool hud_cell_pro(int2 gp, constant FpsHud &h, thread uint &row_out, thread uint &ci_out, thread int &ry_out, thread uchar &raw_out) {\n"
+    "    if (gp.x < 0) return false;\n"
+    "    uint row = 4u; int ry = -99;\n"
+    "    if (gp.y >= -1 && gp.y <= 7)       { row = 0u; ry = gp.y; }\n"
+    "    else if (gp.y >= 10 && gp.y <= 18) { row = 1u; ry = gp.y - 11; }\n"
+    "    else if (gp.y >= 48 && gp.y <= 56) { row = 2u; ry = gp.y - 49; }\n"
+    "    else if (gp.y >= 58 && gp.y <= 66) { row = 3u; ry = gp.y - 59; }\n"
+    "    else return false;\n"
+    "    uint cnt = row == 0u ? h.count0 : row == 1u ? h.count1 : row == 2u ? h.count2 : h.count3;\n"
+    "    uint ci = uint(gp.x) / 6u;\n"
+    "    if (ci >= cnt) return false;\n"
+    "    row_out = row; ci_out = ci; ry_out = ry;\n"
+    "    raw_out = h.chars[row * 32u + ci];\n"
+    "    return true;\n"
+    "}\n"
     "static inline bool hud_lit(int2 gp, int ry, uchar raw) {\n"
     "    uint gx = uint(gp.x) % 6u;\n"
     "    uchar g = raw & 0x3Fu;\n"
-    "    if (ry < 0 || ry >= 7 || gx >= 5u || g >= 45u) return false;\n"
+    "    if (ry < 0 || ry >= 7 || gx >= 5u || g >= 55u) return false;\n"
     "    return ((kHudGlyphs[g][ry] >> (4u - gx)) & 1u) != 0u;\n"
+    "}\n"
+    "static inline float3 vicemac_grad(float t) {\n"
+    "    float3 pink = float3(1.00, 0.36, 0.69);\n"
+    "    float3 viol = float3(0.71, 0.48, 1.00);\n"
+    "    float3 cyan = float3(0.34, 0.72, 1.00);\n"
+    "    t = clamp(t, 0.0, 1.0);\n"
+    "    return t < 0.5 ? mix(pink, viol, t * 2.0) : mix(viol, cyan, (t - 0.5) * 2.0);\n"
+    "}\n"
+    "static inline float3 frame_ms_color(float ms) {\n"
+    "    if (ms <= 18.0) return float3(0.28, 0.88, 1.00);\n"
+    "    if (ms <= 33.5) return mix(float3(0.24, 0.96, 0.58), float3(0.45, 0.96, 0.45), (ms - 18.0) / 15.5);\n"
+    "    if (ms <= 46.0) return mix(float3(1.00, 0.84, 0.24), float3(1.00, 0.58, 0.22), (ms - 33.5) / 12.5);\n"
+    "    return float3(1.00, 0.34, 0.56);\n"
     "}\n"
     "vertex V fps_hud_vertex(uint id [[vertex_id]], constant FpsHud &h [[buffer(0)]]) {\n"
     "    const float2 c[6] = { float2(0,0), float2(1,0), float2(0,1), float2(1,0), float2(1,1), float2(0,1) };\n"
@@ -421,42 +465,174 @@ static NSString *const PRESENT_SOURCE = @
     "}\n"
     "fragment float4 fps_hud_fragment(V v [[stage_in]], constant FpsHud &h [[buffer(0)]]) {\n"
     "    float sc = h.inv_target.z;\n"
-    "    float radius = 3.5 * sc;\n"
+    "    bool pro = h.inv_target.w > 0.5;\n"
+    "    if (!pro) {\n"
+    "        float radius = 3.5 * sc;\n"
+    "        float2 half_sz = h.rect.zw * 0.5;\n"
+    "        float2 q = abs(v.uv - half_sz) - (half_sz - radius);\n"
+    "        float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;\n"
+    "        if (d > 0.5) discard_fragment();\n"
+    "        float edge_a = clamp(0.5 - d, 0.0, 1.0);\n"
+    "        float border = smoothstep(-1.5, -0.5, d);\n"
+    "        float4 bg = mix(float4(0.05, 0.07, 0.10, 0.76), float4(1.0, 1.0, 1.0, 0.24), border);\n"
+    "        bg.a *= edge_a;\n"
+    "        int2 gp = int2(floor((v.uv - float2(5.0 * sc, 3.0 * sc)) / sc));\n"
+    "        uint row = 0, ci = 0; int ry = 0; uchar raw = 0;\n"
+    "        if (hud_cell(gp, h, row, ci, ry, raw)) {\n"
+    "            if ((raw & 0x40u) != 0u && ry <= 7) {\n"
+    "                return hud_lit(gp, ry, raw) ? float4(out_colour(float3(0.02, 0.05, 0.08)), edge_a)\n"
+    "                                            : float4(out_colour(float3(0.25, 0.86, 1.00)), 0.97 * edge_a);\n"
+    "            }\n"
+    "            if (hud_lit(gp, ry, raw)) {\n"
+    "                bool dim = (raw & 0x80u) != 0u;\n"
+    "                float3 fg = (row == 0u && ci < h.fps_chars) ? h.color.rgb\n"
+    "                          : (row >= 2u) ? float3(1.00, 0.80, 0.30) : float3(0.93, 0.95, 0.98);\n"
+    "                if (dim) fg = (row >= 2u) ? float3(0.72, 0.62, 0.42) : float3(0.52, 0.57, 0.65);\n"
+    "                return float4(out_colour(fg), 0.98 * edge_a);\n"
+    "            }\n"
+    "        }\n"
+    "        if (h.bar_on != 0u && gp.y >= 39 && gp.y < 41 && gp.x >= 0 && float(gp.x) < h.bar_w) {\n"
+    "            bool full = float(gp.x) < h.bar_w * h.bar_frac;\n"
+    "            return full ? float4(out_colour(float3(1.00, 0.80, 0.30)), 0.95 * edge_a) : float4(out_colour(float3(1.0)), 0.14 * edge_a);\n"
+    "        }\n"
+    "        int2 sp = gp - int2(1, 1);\n"
+    "        uint srow = 0, sci = 0; int sry = 0; uchar sraw = 0;\n"
+    "        if (hud_cell(sp, h, srow, sci, sry, sraw) && (sraw & 0x40u) == 0u && hud_lit(sp, sry, sraw)) {\n"
+    "            return float4(0.0, 0.0, 0.0, 0.85 * edge_a);\n"
+    "        }\n"
+    "        return float4(out_colour(bg.rgb), bg.a);\n"
+    "    }\n"
+    // ViceMac Hi-Fi Telemetry Pro card (style == 1): frosted indigo glass, Vice City gradient border,
+    // left neon accent stripe, live 48-sample frame-time oscilloscope, and CPU / RAM / HEAT gauges.
+    "    float radius = 4.5 * sc;\n"
     "    float2 half_sz = h.rect.zw * 0.5;\n"
     "    float2 q = abs(v.uv - half_sz) - (half_sz - radius);\n"
     "    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;\n"
     "    if (d > 0.5) discard_fragment();\n"
     "    float edge_a = clamp(0.5 - d, 0.0, 1.0);\n"
-    "    float border = smoothstep(-1.5, -0.5, d);\n"
-    "    float4 bg = mix(float4(0.05, 0.07, 0.10, 0.76), float4(1.0, 1.0, 1.0, 0.24), border);\n"
-    "    bg.a *= edge_a;\n"
-    "    int2 gp = int2(floor((v.uv - float2(5.0 * sc, 3.0 * sc)) / sc));\n"
+    "    float2 uvn = v.uv / max(h.rect.zw, float2(1.0));\n"
+    "    float3 glass = mix(float3(0.04, 0.035, 0.105), float3(0.025, 0.032, 0.075), uvn.y);\n"
+    "    float3 grad = vicemac_grad(uvn.x * 0.65 + uvn.y * 0.35);\n"
+    "    float border = smoothstep(-1.35 * sc, -0.25 * sc, d);\n"
+    "    float3 bg_rgb = mix(glass, grad, border * 0.72);\n"
+    "    float bg_a = mix(0.84, 0.96, border) * edge_a;\n"
+    "    // Glowing vertical Vice City accent bar on left edge\n"
+    "    if (v.uv.x < 2.8 * sc) {\n"
+    "        float3 bar_c = vicemac_grad(uvn.y);\n"
+    "        float fade = smoothstep(2.8 * sc, 1.2 * sc, v.uv.x);\n"
+    "        bg_rgb = mix(bg_rgb, bar_c, 0.92 * fade);\n"
+    "        bg_a = max(bg_a, 0.96 * edge_a);\n"
+    "    }\n"
+    "    float2 gpf = (v.uv - float2(7.0 * sc, 5.0 * sc)) / sc;\n"
+    "    int2 gp = int2(floor(gpf));\n"
+    "    float inner_w = h.bar_w;\n"
+    "    // Hairline divider between Row 0 header and Row 1 stats\n"
+    "    if (gpf.y >= 8.2 && gpf.y < 9.0 && gpf.x >= 0.0 && gpf.x < inner_w) {\n"
+    "        bg_rgb = mix(bg_rgb, vicemac_grad(gpf.x / max(inner_w, 1.0)), 0.32);\n"
+    "    }\n"
+    "    // Live 48-sample Frame-Time Oscilloscope Graph (gpf.y in [20.5, 45.5])\n"
+    "    if (gpf.x >= 0.0 && gpf.x < inner_w && gpf.y >= 20.5 && gpf.y < 45.5) {\n"
+    "        float gx0 = gpf.x, gx1 = inner_w;\n"
+    "        float gy = (45.5 - gpf.y) / 25.0;\n" // 0=bottom (0 ms), 1=top (scale_max_ms)
+    "        float scale_max = max(h.graph_stats.z, 40.0);\n"
+    "        float3 panel = float3(0.015, 0.020, 0.052);\n"
+    "        float p_a = 0.88 * edge_a;\n"
+    "        // Recessed graph frame border\n"
+    "        bool on_edge = gpf.x < 0.8 || gpf.x > gx1 - 0.8 || gpf.y < 21.2 || gpf.y > 44.8;\n"
+    "        if (on_edge) return float4(out_colour(mix(panel, grad, 0.30)), 0.92 * edge_a);\n"
+    "        // Vertical minor gridlines every 8 samples\n"
+    "        float sf = (gx0 / gx1) * 48.0;\n"
+    "        int sidx = clamp(int(floor(sf)), 0, 47);\n"
+    "        float frac_s = fract(sf);\n"
+    "        if ((sidx % 8) == 0 && frac_s < 0.22) panel += float3(0.04, 0.045, 0.08);\n"
+    "        // Horizontal target reference lines: 16.7 ms (60 FPS) & 33.3 ms (30 FPS)\n"
+    "        float y16 = 16.67 / scale_max;\n"
+    "        float y33 = 33.33 / scale_max;\n"
+    "        bool dash = (int(floor(gpf.x / 2.5)) & 1) == 0;\n"
+    "        if (dash && abs(gy - y16) < 0.025) panel = mix(panel, float3(0.28, 0.86, 1.00), 0.38);\n"
+    "        if (dash && abs(gy - y33) < 0.025) panel = mix(panel, float3(1.00, 0.82, 0.30), 0.42);\n"
+    "        // Ring lookup: newest sample at right edge (sidx = 47)\n"
+    "        int cnt = int(h.graph_stats.y);\n"
+    "        int head = int(h.graph_stats.x);\n"
+    "        int age = 47 - sidx;\n"
+    "        if (age < cnt && frac_s < 0.78) {\n"
+    "            int ring = (head - 1 - age + 96) % 48;\n"
+    "            float ms = h.graph_ms[ring];\n"
+    "            float bh = clamp(ms / scale_max, 0.02, 1.0);\n"
+    "            if (gy <= bh) {\n"
+    "                float3 bc = frame_ms_color(ms);\n"
+    "                float crest = smoothstep(bh - 0.11, bh - 0.02, gy);\n"
+    "                float fill = mix(0.28, 0.72, gy / max(bh, 0.01));\n"
+    "                panel = mix(panel, bc, max(fill, crest));\n"
+    "                if (crest > 0.5) panel = mix(panel, float3(1.0), 0.25 * crest);\n"
+    "            }\n"
+    "        }\n"
+    "        return float4(out_colour(panel), p_a);\n"
+    "    }\n"
+    "    // Text rows (Row 0: Brand + Chip + ms, Row 1: Raw / Lo / FG mode, Row 2: Avg/Lo/Hi or Pipelines, Row 3: CPU/RAM/HEAT)\n"
     "    uint row = 0, ci = 0; int ry = 0; uchar raw = 0;\n"
-    "    if (hud_cell(gp, h, row, ci, ry, raw)) {\n"
-    // Frame generation's chip: dark glyphs on a bright cyan cell, a pixel taller than the glyphs each way.
-    "        if ((raw & 0x40u) != 0u && ry <= 7) {\n"
-    "            return hud_lit(gp, ry, raw) ? float4(out_colour(float3(0.02, 0.05, 0.08)), edge_a)\n"
-    "                                        : float4(out_colour(float3(0.25, 0.86, 1.00)), 0.97 * edge_a);\n"
+    "    if (hud_cell_pro(gp, h, row, ci, ry, raw)) {\n"
+    "        bool is_brand = (raw & 0xC0u) == 0xC0u;\n"
+    "        bool is_chip  = (raw & 0xC0u) == 0x40u;\n"
+    "        bool is_dim   = (raw & 0xC0u) == 0x80u;\n"
+    "        if (is_chip && ry <= 7) {\n"
+    "            float3 chip_bg = h.graph_stats.w > 0.5 ? float3(0.25, 0.86, 1.00) : float3(0.24, 0.96, 0.58);\n"
+    "            return hud_lit(gp, ry, raw) ? float4(out_colour(float3(0.02, 0.04, 0.08)), edge_a)\n"
+    "                                        : float4(out_colour(chip_bg), 0.97 * edge_a);\n"
     "        }\n"
     "        if (hud_lit(gp, ry, raw)) {\n"
-    "            bool dim = (raw & 0x80u) != 0u;\n"
-    "            float3 fg = (row == 0u && ci < h.fps_chars) ? h.color.rgb\n"
-    "                      : (row >= 2u) ? float3(1.00, 0.80, 0.30) : float3(0.93, 0.95, 0.98);\n"
-    "            if (dim) fg = (row >= 2u) ? float3(0.72, 0.62, 0.42) : float3(0.52, 0.57, 0.65);\n"
-    "            return float4(out_colour(fg), 0.98 * edge_a);\n"
+    "            if (is_brand) {\n"
+    "                float3 bc = vicemac_grad(float(ci) / 6.0);\n"
+    "                return float4(out_colour(bc), 1.0 * edge_a);\n"
+    "            }\n"
+    "            float3 fg = (row == 2u && h.bar_on != 0u) ? float3(1.00, 0.80, 0.30)\n"
+    "                      : (row == 3u && h.bar_on != 0u) ? float3(1.00, 0.80, 0.30)\n"
+    "                      : float3(0.94, 0.96, 0.99);\n"
+    "            if (is_dim) fg = (h.bar_on != 0u && row >= 2u) ? float3(0.76, 0.64, 0.42) : float3(0.54, 0.60, 0.72);\n"
+    "            return float4(out_colour(fg), 0.99 * edge_a);\n"
     "        }\n"
     "    }\n"
-    // The pipeline queue's progress: a thin bar under the last row.
-    "    if (h.bar_on != 0u && gp.y >= 39 && gp.y < 41 && gp.x >= 0 && float(gp.x) < h.bar_w) {\n"
-    "        bool full = float(gp.x) < h.bar_w * h.bar_frac;\n"
-    "        return full ? float4(out_colour(float3(1.00, 0.80, 0.30)), 0.95 * edge_a) : float4(out_colour(float3(1.0)), 0.14 * edge_a);\n"
+    "    // Bottom telemetry strip (gpf.y in [68.5, 71.5]): pipeline bar when compiling, else CPU / RAM / HEAT gauges\n"
+    "    if (gpf.y >= 68.5 && gpf.y < 71.5 && gpf.x >= 0.0 && gpf.x < inner_w) {\n"
+    "        if (h.bar_on != 0u) {\n"
+    "            bool full = gpf.x < inner_w * h.bar_frac;\n"
+    "            return full ? float4(out_colour(float3(1.00, 0.80, 0.30)), 0.96 * edge_a)\n"
+    "                        : float4(out_colour(float3(1.0)), 0.14 * edge_a);\n"
+    "        }\n"
+    "    // Gauge 1: CPU (0..50 px, aligned under CPU pct)\n"
+    "        if (gpf.x < 50.0) {\n"
+    "            float f = gpf.x / 50.0;\n"
+    "            float vcpu = clamp(h.meters.x, 0.0, 1.0);\n"
+    "            return f <= vcpu ? float4(out_colour(vicemac_grad(1.0 - f * 0.8)), 0.95 * edge_a)\n"
+    "                             : float4(out_colour(float3(1.0)), 0.11 * edge_a);\n"
+    "        }\n"
+    "        // Gauge 2: RAM / total (65..121 px, aligned under RAM value)\n"
+    "        if (gpf.x >= 65.0 && gpf.x < 121.0) {\n"
+    "            float f = (gpf.x - 65.0) / 56.0;\n"
+    "            float vram = clamp(h.meters.y, 0.0, 1.0);\n"
+    "            float3 rc = vram < 0.75 ? float3(0.26, 0.95, 0.62) : vram < 0.90 ? float3(1.00, 0.80, 0.25) : float3(1.00, 0.34, 0.56);\n"
+    "            return f <= vram ? float4(out_colour(rc), 0.95 * edge_a)\n"
+    "                             : float4(out_colour(float3(1.0)), 0.11 * edge_a);\n"
+    "        }\n"
+    "        // Gauge 3: Thermal LEDs 0..4 (136..inner_w px, aligned under HEAT)\n"
+    "        if (gpf.x >= 136.0) {\n"
+    "            float span = max(inner_w - 136.0, 1.0);\n"
+    "            float sf = ((gpf.x - 136.0) / span) * 5.0;\n"
+    "            int seg = int(floor(sf));\n"
+    "            if (fract(sf) > 0.80) return float4(out_colour(bg_rgb), bg_a);\n"
+    "            int th = int(round(h.meters.z * 4.0));\n"
+    "            bool lit = seg <= th;\n"
+    "            float3 tc = seg == 0 ? float3(0.24, 0.96, 0.58) : seg == 1 ? float3(1.00, 0.84, 0.24) : seg == 2 ? float3(1.00, 0.55, 0.18) : float3(1.00, 0.26, 0.38);\n"
+    "            return lit ? float4(out_colour(tc), 0.96 * edge_a)\n"
+    "                       : float4(out_colour(float3(1.0)), 0.11 * edge_a);\n"
+    "        }\n"
     "    }\n"
     "    int2 sp = gp - int2(1, 1);\n"
     "    uint srow = 0, sci = 0; int sry = 0; uchar sraw = 0;\n"
-    "    if (hud_cell(sp, h, srow, sci, sry, sraw) && (sraw & 0x40u) == 0u && hud_lit(sp, sry, sraw)) {\n"
-    "        return float4(0.0, 0.0, 0.0, 0.85 * edge_a);\n"
+    "    if (hud_cell_pro(sp, h, srow, sci, sry, sraw) && (sraw & 0xC0u) != 0x40u && hud_lit(sp, sry, sraw)) {\n"
+    "        return float4(0.0, 0.0, 0.0, 0.72 * edge_a);\n"
     "    }\n"
-    "    return float4(out_colour(bg.rgb), bg.a);\n"
+    "    return float4(out_colour(bg_rgb), bg_a);\n"
     "}\n"
     // A panel of the layer's own (entry 18): its texels as they are, one to a pixel of the drawable.
     "fragment float4 panel_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]]) {\n"
@@ -517,6 +693,16 @@ static uint8_t hud_char_code(char ch)
     case ':': return 42;
     case 'E': return 43;
     case 'H': return 44;
+    case 'V': return 45;
+    case 'I': return 46;
+    case 'W': return 47;
+    case 'L': return 48;
+    case 'N': return 49;
+    case 'O': return 50;
+    case '/': return 51;
+    case 'B': return 52;
+    case 'K': return 53;
+    case 'D': return 54;
     default:  return 11;
     }
 }
@@ -583,8 +769,33 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, int fg_armed)
     static u64 last_sys_update = 0;
     static int have_cpu = 0;
     static u64 prev_active = 0, prev_total = 0;
+    static u64 prev_frame_ns = 0;
+    static float graph_ms[48];
+    static int graph_head = 0, graph_cnt = 0;
+    static double total_ram_gb = 0.0;
+    static int hud_style = -1;
+    if (hud_style < 0) {
+        const char *st = getenv("WINMAC_METAL_HUD_STYLE");
+        hud_style = (st && strcmp(st, "classic") == 0) ? 0 : 1;
+    }
+    if (total_ram_gb <= 0.0) {
+        uint64_t mem = 0; size_t mlen = sizeof(mem);
+        if (sysctlbyname("hw.memsize", &mem, &mlen, NULL, 0) == 0 && mem > 0)
+            total_ram_gb = (double)mem / 1073741824.0;
+        else
+            total_ram_gb = 16.0;
+    }
 
     u64 now = now_ns();
+    if (prev_frame_ns != 0 && now > prev_frame_ns) {
+        double fms = (double)(now - prev_frame_ns) * 1e-6;
+        if (fms >= 1.0 && fms <= 250.0) {
+            graph_ms[graph_head] = (float)fms;
+            graph_head = (graph_head + 1) % 48;
+            if (graph_cnt < 48) graph_cnt++;
+        }
+    }
+    prev_frame_ns = now;
     ts[head] = now;
     head = (head + 1) & 63;
     if (count < 64) count++;
@@ -645,28 +856,55 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, int fg_armed)
         disp_thermal = thermal;
     }
 
-    // Rows are text with '\x01' switching dim (labels, units) on and off and '\x02' frame generation's chip.
+    // Rolling min/avg/max from the 48-frame ring for live telemetry (100% real data).
+    float g_min = 999.9f, g_max = 0.0f, g_sum = 0.0f;
+    for (int i = 0; i < graph_cnt; i++) {
+        float v = graph_ms[i];
+        if (v < g_min) g_min = v;
+        if (v > g_max) g_max = v;
+        g_sum += v;
+    }
+    float g_avg = graph_cnt > 0 ? g_sum / (float)graph_cnt : (disp_ms >= 0.0 ? (float)disp_ms : 0.0f);
+    if (graph_cnt == 0) g_min = g_max = 0.0f;
+    float scale_max = g_max > 55.0f ? (g_max > 90.0f ? 100.0f : ceilf(g_max / 10.0f) * 10.0f) : 55.0f;
+    float low_fps = g_max > 0.1f ? (1000.0f / g_max) : 0.0f;
+    int fg_fac = fg_armed ? fg_factor_now() : 0;
+
+    // Rows are text with '\x01' dim, '\x02' status chip, and '\x03' ViceMac neon gradient.
     char row0[64], row1[48], row2[48], row3[48];
     int fps_len = 4;
-    if (disp_fps >= 0.0) {
-        double f = disp_fps > 999.9 ? 999.9 : disp_fps;
-        double m = disp_ms > 999.9 ? 999.9 : disp_ms;
-        fps_len = snprintf(row0, sizeof(row0), "%4.1f", f);
-        if (fps_len < 0 || fps_len > 8) fps_len = 5;
-        if (disp_shown >= 0.0) {
-            // Frame generation making frames ("40 FG", not "20 FPS 40 FG"): the rate the window
-            // shows, on its chip in place of the title's rate, then the title's frame time.
-            double g = disp_shown > 999.9 ? 999.9 : disp_shown;
-            fps_len = 0;
-            snprintf(row0, sizeof(row0), "\x02 %4.1f FG \x02\x01 | \x01%4.1f\x01 ms", g, m);
-        } else if (fg_armed) {
-            // On, but no frame made in the last half second (a menu, a loading screen, a history starting over).
-            snprintf(row0 + fps_len, sizeof(row0) - (size_t)fps_len, "\x01 FPS | \x01%4.1f\x01 ms | FG idle", m);
+    if (hud_style == 0) {
+        if (disp_fps >= 0.0) {
+            double f = disp_fps > 999.9 ? 999.9 : disp_fps;
+            double m = disp_ms > 999.9 ? 999.9 : disp_ms;
+            fps_len = snprintf(row0, sizeof(row0), "%4.1f", f);
+            if (fps_len < 0 || fps_len > 8) fps_len = 5;
+            if (disp_shown >= 0.0) {
+                double g = disp_shown > 999.9 ? 999.9 : disp_shown;
+                fps_len = 0;
+                snprintf(row0, sizeof(row0), "\x02 %4.1f FG \x02\x01 | \x01%4.1f\x01 ms", g, m);
+            } else if (fg_armed) {
+                snprintf(row0 + fps_len, sizeof(row0) - (size_t)fps_len, "\x01 FPS | \x01%4.1f\x01 ms | FG idle", m);
+            } else {
+                snprintf(row0 + fps_len, sizeof(row0) - (size_t)fps_len, "\x01 FPS | \x01%4.1f\x01 ms", m);
+            }
         } else {
-            snprintf(row0 + fps_len, sizeof(row0) - (size_t)fps_len, "\x01 FPS | \x01%4.1f\x01 ms", m);
+            snprintf(row0, sizeof(row0), "--.-\x01 FPS | \x01--.-\x01 ms");
         }
     } else {
-        snprintf(row0, sizeof(row0), "--.-\x01 FPS | \x01--.-\x01 ms");
+        fps_len = 0;
+        if (disp_fps >= 0.0) {
+            double f = disp_fps > 999.9 ? 999.9 : disp_fps;
+            double m = disp_ms > 999.9 ? 999.9 : disp_ms;
+            if (disp_shown >= 0.0) {
+                double g = disp_shown > 999.9 ? 999.9 : disp_shown;
+                snprintf(row0, sizeof(row0), "\x03VICEMAC\x03 \x02 %5.1f FG \x02 %4.1f\x01ms\x01", g, m);
+            } else {
+                snprintf(row0, sizeof(row0), "\x03VICEMAC\x03 \x02 %4.1f FPS \x02 %4.1f\x01ms\x01", f, m);
+            }
+        } else {
+            snprintf(row0, sizeof(row0), "\x03VICEMAC\x03 \x02 --.- FPS \x02 --.-\x01ms\x01");
+        }
     }
     char cpu[8], ram[8];
     if (disp_cpu >= 0.0) snprintf(cpu, sizeof(cpu), "%3.0f%%", disp_cpu); else snprintf(cpu, sizeof(cpu), " --%%");
@@ -730,15 +968,39 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, int fg_armed)
     }
 
     memset(hud, 0, sizeof(*hud));
-    const char *rows[4] = { row0, row1, row2, row3 };
+    const char *rows[4];
+    char pro_r1[48], pro_r2[48];
+    if (hud_style == 0) {
+        rows[0] = row0; rows[1] = row1; rows[2] = row2; rows[3] = row3;
+    } else {
+        double rf = disp_fps >= 0.0 ? (disp_fps > 999.9 ? 999.9 : disp_fps) : 0.0;
+        if (disp_shown >= 0.0)
+            snprintf(pro_r1, sizeof(pro_r1), "\x01RAW\x01 %4.1f\x01 | LO\x01 %4.1f | %dx FG", rf, low_fps, fg_fac >= 2 ? fg_fac : 2);
+        else if (fg_armed)
+            snprintf(pro_r1, sizeof(pro_r1), "\x01RAW\x01 %4.1f\x01 | LO\x01 %4.1f | IDLE", rf, low_fps);
+        else
+            snprintf(pro_r1, sizeof(pro_r1), "\x01NATIVE | LO\x01 %4.1f | FG OFF", low_fps);
+        rows[0] = row0;
+        rows[1] = pro_r1;
+        if (compiling && sess_start != 0) {
+            rows[2] = row2;
+            rows[3] = row3;
+        } else {
+            snprintf(pro_r2, sizeof(pro_r2), "\x01" "AVG\x01 %4.1f\x01 | LO\x01 %4.1f\x01 | HI\x01 %4.1f", g_avg, g_min, g_max);
+            rows[2] = pro_r2;
+            rows[3] = row1;
+        }
+    }
     uint32_t lens[4] = { 0, 0, 0, 0 };
     for (int r = 0; r < 4; r++) {
-        int dim = 0, chip = 0;
+        int dim = 0, chip = 0, brand = 0;
         for (const char *c = rows[r]; *c && lens[r] < 32; c++) {
             if (*c == '\x01') { dim = !dim; continue; }
             if (*c == '\x02') { chip = !chip; continue; }
+            if (*c == '\x03') { brand = !brand; continue; }
             uint8_t g = hud_char_code(*c);
-            if (chip) g |= 0x40;
+            if (brand) g |= 0xC0;
+            else if (chip) g |= 0x40;
             else if (dim || *c == '|') g |= 0x80;
             hud->chars[32u * (uint32_t)r + lens[r]++] = g;
         }
@@ -749,7 +1011,7 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, int fg_armed)
     hud->count2 = lens[2];
     hud->count3 = lens[3];
 
-    uint32_t max_len = 1;
+    uint32_t max_len = hud_style == 0 ? 1u : 30u;
     for (int r = 0; r < 4; r++) if (lens[r] > max_len) max_len = lens[r];
     // WINMAC_METAL_HUD_SCALE=1 to 6 in half-points per glyph pixel. Default to one point.
     static float sc_env = -1.0f;
@@ -760,19 +1022,34 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, int fg_armed)
     }
     float sc = sc_env > 0.0f ? sc_env : 2.0f;
     float text_w = (float)(max_len * 6u - 1u);
-    hud->bar_on = lens[2] > 0 ? 1u : 0u;
+    hud->bar_on = (compiling && sess_start != 0) ? 1u : 0u;
     hud->bar_frac = bar_frac;
     hud->bar_w = text_w;
-    // Padding 5 x 3 glyph pixels; rows 10 apart; the bar ends at 41.
-    float box_w = (text_w + 10.0f) * sc;
-    float box_h = ((lens[2] > 0 ? 41.0f : 17.0f) + 6.0f) * sc;
+    hud->meters[0] = disp_cpu >= 0.0 ? (float)(disp_cpu / 100.0) : 0.0f;
+    hud->meters[1] = disp_ram_gb >= 0.0 ? (float)(disp_ram_gb / total_ram_gb) : 0.0f;
+    hud->meters[2] = disp_thermal >= 0 ? (float)(disp_thermal > 4 ? 4 : disp_thermal) / 4.0f : 0.0f;
+    hud->meters[3] = (float)fg_fac;
+    hud->graph_stats[0] = (float)graph_head;
+    hud->graph_stats[1] = (float)graph_cnt;
+    hud->graph_stats[2] = scale_max;
+    hud->graph_stats[3] = disp_shown >= 0.0 ? 1.0f : 0.0f;
+    memcpy(hud->graph_ms, graph_ms, sizeof(graph_ms));
+    float box_w, box_h;
+    if (hud_style == 0) {
+        box_w = (text_w + 10.0f) * sc;
+        box_h = ((lens[2] > 0 ? 41.0f : 17.0f) + 6.0f) * sc;
+    } else {
+        // Padding 7 left + 7 right, 5 top + 5 bottom; graph 20.5..45.5; gauges 68.5..71.5.
+        box_w = (text_w + 14.0f) * sc;
+        box_h = (71.5f + 10.0f) * sc;
+    }
     float margin = 6.0f * sc;
     hud->rect[0] = margin;
     hud->rect[1] = margin;
     hud->rect[2] = box_w;
     hud->rect[3] = box_h;
     hud->inv_target[2] = sc;
-    hud->inv_target[3] = 0.0f;
+    hud->inv_target[3] = (float)hud_style;
 
     if (disp_fps < 0.0 || disp_fps >= 28.0) {
         hud->color[0] = 0.35f; hud->color[1] = 0.96f; hud->color[2] = 0.55f; hud->color[3] = 1.0f;
