@@ -137,9 +137,11 @@ final class LauncherState: ObservableObject {
     @Published var rosettaWineReady: Bool = false
     @Published var isInstallingMods: Bool = false
     @Published var modProgressText: String = ""
+    @Published var xcodeReady: Bool = false
+    @Published var brewReady: Bool = false
 
     // In-app self-updater (GitHub Releases)
-    @Published var currentVersion: String = "0.1.23"
+    @Published var currentVersion: String = "0.1.24"
     @Published var latestReleaseTag: String = ""
     @Published var latestAppZipURL: String = ""
     @Published var latestReleasePageURL: String = ""
@@ -169,6 +171,18 @@ final class LauncherState: ObservableObject {
         return repoLauncher
     }
 
+    var setupStepsDone: Int {
+        var n = 0
+        if xcodeReady { n += 1 }
+        if brewReady { n += 1 }
+        if repoReady { n += 1 }
+        if !gameExePath.isEmpty && FileManager.default.fileExists(atPath: gameExePath) { n += 1 }
+        if arm64WineReady || rosettaWineReady { n += 1 }
+        return n
+    }
+
+    var allSetupReady: Bool { setupStepsDone == 5 }
+
     init() {
         let home = NSHomeDirectory()
         modsPath = "\(home)/Games/GTAVI_Mods"
@@ -182,11 +196,105 @@ final class LauncherState: ObservableObject {
         }
         detectRepo()
         detectRuntimes()
+        detectPrerequisites()
+        if !allSetupReady {
+            activeTab = "Setup"
+        }
         refreshTelemetry()
         if gameExePath.isEmpty {
             scanForGame()
         }
         checkForAppUpdate(silent: true)
+    }
+
+    func detectPrerequisites() {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        let xPath = runShell("xcode-select -p 2>/dev/null")
+        xcodeReady = !xPath.isEmpty && fm.fileExists(atPath: xPath)
+        let brewPaths = ["/opt/homebrew/bin/brew", "\(home)/homebrew/bin/brew", "/usr/local/bin/brew"]
+        brewReady = brewPaths.contains { fm.isExecutableFile(atPath: $0) }
+    }
+
+    func installXcodeTools() {
+        runInTerminal("xcode-select --install", status: "Starting Xcode Command Line Tools installer...")
+    }
+
+    func installHomebrew() {
+        runInTerminal("/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"",
+                      status: "Opening official Homebrew installer in Terminal...")
+    }
+
+    func openBrewSite() {
+        if let url = URL(string: "https://brew.sh") { NSWorkspace.shared.open(url) }
+    }
+
+    private func findMingwCXX() -> String? {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        var cands = [
+            "\(home)/Dev/llvm-mingw/bin/x86_64-w64-mingw32-clang++",
+            "\(home)/Library/Caches/winmac-macos-arm64/target/llvm-mingw/bin/x86_64-w64-mingw32-clang++",
+            "/opt/homebrew/bin/x86_64-w64-mingw32-g++",
+            "/usr/local/bin/x86_64-w64-mingw32-g++",
+        ]
+        if !repoPath.isEmpty {
+            cands.insert("\(repoPath)/target/llvm-mingw/bin/x86_64-w64-mingw32-clang++", at: 0)
+        }
+        return cands.first { fm.isExecutableFile(atPath: $0) }
+    }
+
+    @discardableResult
+    func buildXinputProxyIfMissing(force: Bool = false) -> (Bool, String) {
+        let fm = FileManager.default
+        let outDll = "\(modsPath)/bin/xinput1_4.dll"
+        if !force && fm.fileExists(atPath: outDll) {
+            return (true, "xinput1_4.dll already present")
+        }
+        let repoSrcDir = repoPath.isEmpty ? "" : "\(repoPath)/presets/16gb-m5/xinput-proxy"
+        let bundledSrcDir = Bundle.main.resourcePath.map { "\($0)/xinput-proxy" } ?? ""
+        let srcDir = [repoSrcDir, bundledSrcDir].first {
+            !$0.isEmpty
+                && fm.fileExists(atPath: "\($0)/xinput_gs20_fix.cpp")
+                && fm.fileExists(atPath: "\($0)/xinput1_4.def")
+        }
+        guard let dir = srcDir else {
+            return (false, "Proxy source missing in presets/16gb-m5/xinput-proxy/ (click Update Repo or reinstall ViceMac.app)")
+        }
+        let cpp = "\(dir)/xinput_gs20_fix.cpp"
+        let def = "\(dir)/xinput1_4.def"
+        guard let cxx = findMingwCXX() else {
+            return (false, "llvm-mingw not found yet — run Install ARM64 Wine (or brew install mingw-w64), then click Build xinput1_4.dll")
+        }
+        try? fm.createDirectory(atPath: "\(modsPath)/bin", withIntermediateDirectories: true)
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: cxx)
+        proc.arguments = ["-shared", "-O2", "-static-libgcc", "-static-libstdc++", cpp, def, "-o", outDll, "-Wl,--kill-at"]
+        let errPipe = Pipe()
+        proc.standardError = errPipe
+        do { try proc.run() } catch { return (false, "Compiler failed to start: \(error.localizedDescription)") }
+        proc.waitUntilExit()
+        if proc.terminationStatus == 0 && fm.fileExists(atPath: outDll) {
+            return (true, "Built xinput1_4.dll macOS proxy automatically")
+        }
+        let errTxt = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return (false, "Proxy build failed: \(errTxt.prefix(120))")
+    }
+
+    func buildProxyAction() {
+        isInstallingMods = true
+        modProgressText = "Compiling macOS xinput1_4.dll proxy..."
+        statusLine = modProgressText
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let (_, msg) = self.buildXinputProxyIfMissing(force: true)
+            DispatchQueue.main.async {
+                self.isInstallingMods = false
+                self.modProgressText = msg
+                self.statusLine = msg
+                self.refreshTelemetry()
+            }
+        }
     }
 
     private func runShell(_ cmd: String) -> String {
@@ -575,6 +683,7 @@ final class LauncherState: ObservableObject {
     func refreshTelemetry() {
         detectRepo()
         detectRuntimes()
+        detectPrerequisites()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
             var snap = TelemetrySnapshot()
@@ -732,8 +841,20 @@ final class LauncherState: ObservableObject {
             }
 
             self.installFromExtractedFolder(unpack)
+            // Always record installed Kerosene version tag (zip omits version.txt).
+            let verDir = "\(self.modsPath)/mods/Kerosene"
+            try? FileManager.default.createDirectory(atPath: verDir, withIntermediateDirectories: true)
+            try? tag.write(toFile: "\(verDir)/version.txt", atomically: true, encoding: .utf8)
+
+            // Automatically compile xinput1_4.dll macOS fiber-fix proxy from ViceMac's own source if missing.
+            setMsg("Building macOS xinput1_4.dll proxy...")
+            let (proxyOk, proxyMsg) = self.buildXinputProxyIfMissing(force: false)
             DispatchQueue.main.async { self.fixViceHookIni() }
-            finish("Installed Kerosene \(tag) (SHA-256 verified, storage_hook=0 set)")
+            if proxyOk {
+                finish("Installed Kerosene \(tag) + ViceHook + xinput1_4.dll (all ready!)")
+            } else {
+                finish("Installed Kerosene \(tag) (SHA-256 ok, storage_hook=0) • \(proxyMsg)")
+            }
         }
     }
 
@@ -1076,15 +1197,22 @@ struct ContentView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(["Home", "Mods", "Tools"], id: \.self) { tab in
+            ForEach(["Setup", "Home", "Mods", "Tools"], id: \.self) { tab in
                 Button {
                     state.activeTab = tab
                 } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: tab == "Home" ? "play.rectangle.fill" : tab == "Mods" ? "puzzlepiece.extension.fill" : "wrench.and.screwdriver.fill")
+                        Image(systemName: tab == "Setup" ? "checklist" : tab == "Home" ? "play.rectangle.fill" : tab == "Mods" ? "puzzlepiece.extension.fill" : "wrench.and.screwdriver.fill")
                         Text(tab).font(.system(size: 13, weight: .semibold))
                         Spacer()
-                        if tab == "Mods" && !state.telemetry.allModsReady {
+                        if tab == "Setup" && !state.allSetupReady {
+                            Text("\(state.setupStepsDone)/5")
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .foregroundColor(.black)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Color.orange)
+                                .clipShape(Capsule())
+                        } else if tab == "Mods" && !state.telemetry.allModsReady {
                             Circle().fill(Color.orange).frame(width: 7, height: 7)
                         }
                     }
@@ -1116,7 +1244,9 @@ struct ContentView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 telemetryStrip
-                if state.activeTab == "Home" {
+                if state.activeTab == "Setup" {
+                    setupTab
+                } else if state.activeTab == "Home" {
                     homeTab
                 } else if state.activeTab == "Mods" {
                     modsTab
@@ -1176,6 +1306,121 @@ struct ContentView: View {
         .padding(12)
         .background(state.theme.cardBg)
         .overlay(RoundedRectangle(cornerRadius: 11).stroke(state.gameExePath.isEmpty ? Color.orange.opacity(0.45) : Color.green.opacity(0.3), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 11))
+    }
+
+    private var setupTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("First-Time Setup Checklist (\(state.setupStepsDone)/5 Ready)")
+                        .font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+                    Text("Complete these 5 one-time steps and you're ready to play on Apple Silicon.")
+                        .font(.system(size: 11.5)).foregroundColor(.white.opacity(0.65))
+                }
+                Spacer()
+                Button("Recheck All") { state.refreshTelemetry() }.buttonStyle(.bordered)
+            }
+
+            setupStepRow(1, "Xcode Command Line Tools",
+                         state.xcodeReady ? "Installed" : "Required once by Apple build tools",
+                         done: state.xcodeReady) {
+                Button("Install") { state.installXcodeTools() }.buttonStyle(.borderedProminent)
+            }
+
+            setupStepRow(2, "Homebrew Package Manager",
+                         state.brewReady ? "Installed" : "Installs compilers & SDL2 automatically for Wine",
+                         done: state.brewReady) {
+                HStack(spacing: 8) {
+                    Button("Install") { state.installHomebrew() }.buttonStyle(.borderedProminent)
+                    Button("brew.sh") { state.openBrewSite() }.buttonStyle(.bordered)
+                }
+            }
+
+            setupStepRow(3, "ViceMac Engine Repo",
+                         state.repoReady ? (state.repoPath.isEmpty ? "Standalone launcher found" : state.repoPath) : "Clones Dhwaj1108/ViceMac into ~/Dev/ViceMac",
+                         done: state.repoReady) {
+                Button("Clone Repo") { state.cloneRepo() }.buttonStyle(.borderedProminent)
+            }
+
+            setupStepRow(4, "Game Folder & Executable",
+                         state.gameExePath.isEmpty ? "Needs game_scarlett_master.exe + shaders.rpf" : "\(state.gameExePath)\(state.hasShadersRpf ? " • shaders.rpf ✓" : "")",
+                         done: !state.gameExePath.isEmpty && FileManager.default.fileExists(atPath: state.gameExePath)) {
+                HStack(spacing: 8) {
+                    Button("Rescan") { state.scanForGame() }.buttonStyle(.bordered)
+                    Button("Browse…") { state.browseForGame() }.buttonStyle(.borderedProminent)
+                }
+            }
+
+            setupStepRow(5, "Wine Runtime (ARM64 or Rosetta)",
+                         state.arm64WineReady ? "Native ARM64 Wine ready (best FPS)" : (state.rosettaWineReady ? "Rosetta Wine ready" : "macOS 27+: Install ARM64 Wine (needs free GPTK 4 DMG) • macOS 15/26: Setup Rosetta"),
+                         done: state.arm64WineReady || state.rosettaWineReady) {
+                HStack(spacing: 8) {
+                    Button("ARM64 Wine") { state.installArm64Wine() }.buttonStyle(.borderedProminent)
+                    Button("GPTK DMG") { state.openGPTKDownload() }.buttonStyle(.bordered)
+                    Button("Rosetta") { state.installRosettaWine() }.buttonStyle(.bordered)
+                }
+            }
+
+            setupStepRow(6, "Mods — Kerosene + ViceHook + Proxy (Optional)",
+                         state.telemetry.allModsReady ? "All mod files & storage_hook=0 ready (Kerosene \(state.telemetry.keroseneVersion))" : "1-click installs official Kerosene, ViceHook, xinput1_4.dll proxy & crash fix",
+                         done: state.telemetry.allModsReady) {
+                HStack(spacing: 8) {
+                    Button(state.isInstallingMods ? "Installing…" : "1-Click Install") {
+                        state.activeTab = "Mods"
+                        state.installOfficialMods()
+                    }
+                    .disabled(state.isInstallingMods)
+                    .buttonStyle(.bordered)
+                }
+            }
+
+            if state.allSetupReady {
+                Button {
+                    state.activeTab = "Home"
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                        Text("ALL 5 STEPS READY — GO TO LAUNCH")
+                            .font(.system(size: 13, weight: .black))
+                    }
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 22).padding(.vertical, 11)
+                    .background(state.theme.gradient)
+                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+            }
+        }
+    }
+
+    private func setupStepRow<Actions: View>(_ num: Int, _ title: String, _ detail: String, done: Bool, @ViewBuilder actions: () -> Actions) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(done ? Color.green.opacity(0.22) : Color.orange.opacity(0.20))
+                    .frame(width: 28, height: 28)
+                if done {
+                    Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundColor(.green)
+                } else {
+                    Text("\(num)").font(.system(size: 12, weight: .bold, design: .monospaced)).foregroundColor(.orange)
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
+                Text(detail).font(.system(size: 10.5, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.62))
+                    .lineLimit(2).truncationMode(.middle)
+            }
+            Spacer()
+            if !done || num == 4 || num == 6 {
+                actions()
+            }
+        }
+        .padding(12)
+        .background(state.theme.cardBg)
+        .overlay(RoundedRectangle(cornerRadius: 11).stroke(done ? Color.green.opacity(0.32) : Color.orange.opacity(0.38), lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 11))
     }
 
@@ -1362,6 +1607,11 @@ struct ContentView: View {
                 .buttonStyle(.plain)
 
                 Button("Import Zip / Folder…") { state.importModArchiveOrFolder() }.buttonStyle(.bordered)
+                if let proxy = state.telemetry.mods.first(where: { $0.id == "xinput1_4" }), !proxy.present {
+                    Button("Build xinput1_4.dll") { state.buildProxyAction() }
+                        .disabled(state.isInstallingMods)
+                        .buttonStyle(.borderedProminent)
+                }
                 Button("Open Mods Folder") { state.openModsFolder() }.buttonStyle(.bordered)
                 Button("kerosene.gg") { state.openKeroseneSite() }.buttonStyle(.bordered)
             }
@@ -1403,7 +1653,7 @@ struct ContentView: View {
             .background(state.theme.cardBg)
             .clipShape(RoundedRectangle(cornerRadius: 10))
 
-            Text("Note: No third-party mod binaries are bundled in ViceMac's Git repo — the 1-click installer pulls directly from the official Kerosene release (with SHA-256 verification) and preserves your existing .ini settings, outfits, and saved cars. If xinput1_4.dll is not included in the zip, place your macOS ViceHook xinput1_4.dll proxy in ~/Games/GTAVI_Mods/bin/.")
+            Text("Note: No third-party mod binaries are bundled in ViceMac's Git repo — the 1-click installer pulls Kerosene + ViceHook from the official release (SHA-256 verified), compiles ViceMac's macOS xinput1_4.dll gs:[0x20] proxy from presets/16gb-m5/xinput-proxy/, preserves your .ini saves, and writes storage_hook=0 automatically.")
                 .font(.system(size: 10.5))
                 .foregroundColor(.white.opacity(0.5))
         }

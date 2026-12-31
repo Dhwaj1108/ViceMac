@@ -192,10 +192,14 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
         && matches!(ext.as_deref(), Some("js" | "html" | "sql" | "jsonc"));
     // Text example INI presets (never game assets).
     let preset_example = path.starts_with("presets/") && path.ends_with(".example.ini");
+    // macOS Wine gs:[0x20] xinput1_4 proxy source built locally by ViceMac.app (no compiled DLL in Git).
+    let proxy_source = path.starts_with("presets/16gb-m5/xinput-proxy/")
+        && matches!(ext.as_deref(), Some("cpp" | "def"));
     let allowed = path == "tools/macos/prewarm-window.swift"
         || readme_art
         || community_source
         || preset_example
+        || proxy_source
         || launcher_source
         || metal_source
         || path == "tools/macos/tests/FrameMotion.swift"

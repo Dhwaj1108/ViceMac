@@ -68,7 +68,7 @@ cat > "$OUT_APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.23</string>
+  <string>0.1.24</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>LSMinimumSystemVersion</key>
@@ -78,6 +78,16 @@ cat > "$OUT_APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+# Bundle plain-text macOS gs:[0x20] xinput1_4 proxy source (compiled locally; no DLL shipped).
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd -P)"
+if [[ -d "$REPO_ROOT/presets/16gb-m5/xinput-proxy" ]]; then
+  rm -rf "$OUT_APP/Contents/Resources/xinput-proxy"
+  mkdir -p "$OUT_APP/Contents/Resources/xinput-proxy"
+  cp "$REPO_ROOT/presets/16gb-m5/xinput-proxy/xinput_gs20_fix.cpp" \
+     "$REPO_ROOT/presets/16gb-m5/xinput-proxy/xinput1_4.def" \
+     "$OUT_APP/Contents/Resources/xinput-proxy/"
+fi
 
 swiftc -O -parse-as-library \
   -framework AppKit -framework SwiftUI -framework CryptoKit \
