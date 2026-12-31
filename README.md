@@ -15,6 +15,20 @@
 
 ---
 
+## Download `ViceMac.app` (macOS 14+, Apple Silicon)
+
+Download **`ViceMac-macOS-arm64.zip`** from [**Releases**](https://github.com/Dhwaj1108/ViceMac/releases/latest), unzip, drag `ViceMac.app` to `/Applications`, and clear macOS's ad-hoc quarantine once:
+
+```bash
+xattr -cr /Applications/ViceMac.app
+```
+
+- **Auto-scans** `~/Games`, `~/Downloads`, `~/Desktop`, `~/Documents`, and external SSDs for `game_scarlett_master.exe` + `shaders.rpf` (or click **Browse…**) and launches your selected preset (`Balanced Daily 2x FG`, `Max Quality Native`, `120 FG Showcase 4x FG`, or `Low Latency`).
+- **Built-in 1-click Mods installer:** pulls the latest official **Kerosene + ViceHook** release directly from `ACDevkit/Kerosene` (with SHA-256 verification and automatic `storage_hook=0` fix — no proprietary mod binaries bundled in Git). Also supports offline **Import Zip / Folder…**.
+- *(Or build from source: `bash tools/macos/vicemac-app/build.sh`.)*
+
+---
+
 ## Update to ViceMac (Existing Users)
 
 Already have an earlier checkout? Run the one-command updater (keeps your saves, shader cache, and game files safe):

@@ -2,9 +2,11 @@ import AppKit
 import CryptoKit
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 // ViceMac — Native macOS SwiftUI Launcher Dashboard (100% original UI).
 // Built on WinMac by sahib453 and the WinMac contributors (GPL-3.0).
+// Contains no game files or proprietary third-party binaries.
 
 enum ViceTheme: String, CaseIterable, Identifiable {
     case viceNeon = "Vice Neon"
@@ -90,7 +92,9 @@ struct TelemetrySnapshot {
     var latestFPS: String = "—"
     var latestLogPath: String = ""
     var storageHookSafe: Bool = false
+    var keroseneVersion: String = "Not installed"
     var mods: [ModEntry] = []
+    var allModsReady: Bool = false
 }
 
 struct PaletteCommand: Identifiable {
@@ -99,6 +103,16 @@ struct PaletteCommand: Identifiable {
     let subtitle: String
     let symbol: String
     let action: () -> Void
+}
+
+private struct GHRelease: Decodable {
+    let tag_name: String
+    let assets: [GHAsset]
+}
+
+private struct GHAsset: Decodable {
+    let name: String
+    let browser_download_url: String
 }
 
 final class LauncherState: ObservableObject {
@@ -112,23 +126,48 @@ final class LauncherState: ObservableObject {
     @Published var telemetry = TelemetrySnapshot()
     @Published var activeTab: String = "Home"
 
-    let repoPath: String
-    let launcherPath: String
+    @Published var gameExePath: String = ""
+    @Published var hasShadersRpf: Bool = false
+    @Published var isScanningGame: Bool = false
+    @Published var repoPath: String = ""
+    @Published var repoReady: Bool = false
+    @Published var isInstallingMods: Bool = false
+    @Published var modProgressText: String = ""
+
     let modsPath: String
     let settingsPath: String
+    private let defaults = UserDefaults.standard
+    private let gameExeKey = "vicemac.gameExePath"
+    private let repoPathKey = "vicemac.repoPath"
+
+    var gameDirPath: String {
+        gameExePath.isEmpty ? "" : (gameExePath as NSString).deletingLastPathComponent
+    }
+
+    var launcherPath: String {
+        let home = NSHomeDirectory()
+        let repoLauncher = "\(repoPath)/presets/16gb-m5/launch-arm64.sh"
+        if !repoPath.isEmpty && FileManager.default.fileExists(atPath: repoLauncher) {
+            return repoLauncher
+        }
+        let installed = "\(home)/Games/launch_gtavi_arm64.sh"
+        if FileManager.default.fileExists(atPath: installed) { return installed }
+        return repoLauncher
+    }
 
     init() {
         let home = NSHomeDirectory()
-        if FileManager.default.fileExists(atPath: "\(home)/Dev/ViceMac/Cargo.toml") {
-            repoPath = "\(home)/Dev/ViceMac"
-        } else {
-            repoPath = "\(home)/Dev/WinMac"
-        }
-        let installed = "\(home)/Games/launch_gtavi_arm64.sh"
-        launcherPath = FileManager.default.fileExists(atPath: installed) ? installed : "\(repoPath)/presets/16gb-m5/launch-arm64.sh"
         modsPath = "\(home)/Games/GTAVI_Mods"
         settingsPath = "\(home)/Library/Application Support/WinMac/Saves/7952987A/settings.ini"
+        if let savedExe = defaults.string(forKey: gameExeKey), FileManager.default.fileExists(atPath: savedExe) {
+            gameExePath = savedExe
+            hasShadersRpf = FileManager.default.fileExists(atPath: "\((savedExe as NSString).deletingLastPathComponent)/shaders.rpf")
+        }
+        detectRepo()
         refreshTelemetry()
+        if gameExePath.isEmpty {
+            scanForGame()
+        }
     }
 
     private func runShell(_ cmd: String) -> String {
@@ -145,12 +184,178 @@ final class LauncherState: ObservableObject {
     }
 
     private func shortSHA256(_ path: String) -> String {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return "—" }
-        let digest = SHA256.hash(data: data)
-        return digest.prefix(4).map { String(format: "%02x", $0) }.joined()
+        guard let fh = FileHandle(forReadingAtPath: path) else { return "—" }
+        defer { try? fh.close() }
+        var hasher = SHA256()
+        while autoreleasepool(invoking: {
+            let chunk = fh.readData(ofLength: 1024 * 1024)
+            if chunk.isEmpty { return false }
+            hasher.update(data: chunk)
+            return true
+        }) {}
+        return hasher.finalize().prefix(4).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func fullSHA256(_ url: URL) -> String? {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? fh.close() }
+        var hasher = SHA256()
+        while autoreleasepool(invoking: {
+            let chunk = fh.readData(ofLength: 1024 * 1024)
+            if chunk.isEmpty { return false }
+            hasher.update(data: chunk)
+            return true
+        }) {}
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    func detectRepo() {
+        let home = NSHomeDirectory()
+        let fm = FileManager.default
+        var candidates: [String] = []
+        if let saved = defaults.string(forKey: repoPathKey) { candidates.append(saved) }
+        candidates.append(contentsOf: [
+            "\(home)/Dev/ViceMac",
+            "\(home)/Dev/WinMac",
+            "\(home)/Games/ViceMac",
+            "\(home)/Documents/ViceMac",
+        ])
+        let appParent = ((Bundle.main.bundlePath as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
+        candidates.append(appParent)
+        for c in candidates {
+            if fm.fileExists(atPath: "\(c)/Cargo.toml") && fm.fileExists(atPath: "\(c)/presets/16gb-m5/launch-arm64.sh") {
+                repoPath = c
+                repoReady = true
+                defaults.set(c, forKey: repoPathKey)
+                return
+            }
+        }
+        let standaloneLauncher = "\(home)/Games/launch_gtavi_arm64.sh"
+        repoReady = fm.fileExists(atPath: standaloneLauncher)
+        repoPath = ""
+    }
+
+    func cloneRepo() {
+        let dest = "\(NSHomeDirectory())/Dev/ViceMac"
+        let cmd = "mkdir -p ~/Dev && git clone https://github.com/Dhwaj1108/ViceMac.git '\(dest)' && echo 'Done! Next run: ./presets/16gb-m5/launch-arm64.sh'"
+        let script = "tell application \"Terminal\" to do script \"\(cmd.replacingOccurrences(of: "\"", with: "\\\""))\""
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        proc.arguments = ["-e", script, "-e", "tell application \"Terminal\" to activate"]
+        try? proc.run()
+        statusLine = "Cloning ViceMac into ~/Dev/ViceMac..."
+    }
+
+    func scanForGame() {
+        guard !isScanningGame else { return }
+        isScanningGame = true
+        statusLine = "Scanning folders for game executable..."
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let fm = FileManager.default
+            let home = NSHomeDirectory()
+            var roots = [
+                URL(fileURLWithPath: "\(home)/Games"),
+                URL(fileURLWithPath: "\(home)/Downloads"),
+                URL(fileURLWithPath: "\(home)/Desktop"),
+                URL(fileURLWithPath: "\(home)/Documents"),
+            ]
+            if let vols = try? fm.contentsOfDirectory(atPath: "/Volumes") {
+                for v in vols where !v.hasPrefix(".") && v != "Macintosh HD" {
+                    roots.append(URL(fileURLWithPath: "/Volumes/\(v)"))
+                }
+            }
+            let skipNames: Set<String> = [
+                ".git", "node_modules", "target", "DerivedData", "Library",
+                "Caches", ".Trash", "Movies", "Music", "Pictures", "Applications",
+            ]
+            var bestExe: String?
+            var bestScore = -1
+
+            func visit(_ dir: URL, depth: Int) {
+                if depth > 3 { return }
+                guard let items = try? fm.contentsOfDirectory(
+                    at: dir,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
+                    options: [.skipsHiddenFiles]
+                ) else { return }
+                for item in items {
+                    let name = item.lastPathComponent
+                    if skipNames.contains(name) { continue }
+                    guard let vals = try? item.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]) else { continue }
+                    if vals.isSymbolicLink == true { continue }
+                    if vals.isRegularFile == true {
+                        let lower = name.lowercased()
+                        if lower == "game_scarlett_master.exe" || (lower.hasPrefix("game_scarlett") && lower.hasSuffix(".exe")) {
+                            let shaders = fm.fileExists(atPath: item.deletingLastPathComponent().appendingPathComponent("shaders.rpf").path)
+                            let score = (lower == "game_scarlett_master.exe" ? 10 : 5) + (shaders ? 20 : 0)
+                            if score > bestScore {
+                                bestScore = score
+                                bestExe = item.path
+                            }
+                        }
+                    } else if vals.isDirectory == true && bestScore < 30 {
+                        visit(item, depth: depth + 1)
+                    }
+                }
+            }
+
+            for root in roots where fm.fileExists(atPath: root.path) {
+                if bestScore >= 30 { break }
+                visit(root, depth: 0)
+            }
+
+            DispatchQueue.main.async {
+                self.isScanningGame = false
+                if let exe = bestExe {
+                    self.setGameExe(exe)
+                    self.statusLine = "Found \((exe as NSString).lastPathComponent) automatically"
+                } else {
+                    self.statusLine = "Game exe not found — click Browse…"
+                }
+            }
+        }
+    }
+
+    private func setGameExe(_ path: String) {
+        gameExePath = path
+        let dir = (path as NSString).deletingLastPathComponent
+        hasShadersRpf = FileManager.default.fileExists(atPath: "\(dir)/shaders.rpf")
+        defaults.set(path, forKey: gameExeKey)
+    }
+
+    func browseForGame() {
+        let panel = NSOpenPanel()
+        panel.title = "Select game folder or game_scarlett_master.exe"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            var isDir: ObjCBool = false
+            FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+            if isDir.boolValue {
+                let candidate = url.appendingPathComponent("game_scarlett_master.exe").path
+                if FileManager.default.fileExists(atPath: candidate) {
+                    setGameExe(candidate)
+                    statusLine = "Selected game folder"
+                } else if let found = try? FileManager.default.contentsOfDirectory(atPath: url.path)
+                    .first(where: { $0.lowercased().hasSuffix(".exe") && $0.lowercased().contains("scarlett") }) {
+                    setGameExe(url.appendingPathComponent(found).path)
+                    statusLine = "Selected \(found)"
+                } else {
+                    statusLine = "No game_scarlett*.exe found in that folder"
+                }
+            } else if url.pathExtension.lowercased() == "exe" {
+                setGameExe(url.path)
+                statusLine = "Selected \(url.lastPathComponent)"
+            } else {
+                statusLine = "Please select a folder or .exe file"
+            }
+        }
     }
 
     func refreshTelemetry() {
+        detectRepo()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
             var snap = TelemetrySnapshot()
@@ -167,19 +372,25 @@ final class LauncherState: ObservableObject {
             case .critical: snap.thermal = "Critical (3)"
             @unknown default: snap.thermal = "Unknown"
             }
-            let head = self.runShell("git -C '\(self.repoPath)' rev-parse --short HEAD 2>/dev/null")
-            snap.repoCommit = head.isEmpty ? "—" : head
-
-            let log = self.runShell("ls -t '\(self.repoPath)/bench-logs'/gtavi-arm64-*.log 2>/dev/null | grep -v watchdog | head -n 1")
-            snap.latestLogPath = log
-            if !log.isEmpty {
-                let fps = self.runShell("perl -pe 's/\\e\\[[0-9;]*m//g' '\(log)' | sed -n 's/.*metal frame summary.* fps=\\([0-9.]*\\).*/\\1/p' | tail -n 1")
-                snap.latestFPS = fps.isEmpty ? "—" : "\(fps) base"
+            if !self.repoPath.isEmpty {
+                let head = self.runShell("git -C '\(self.repoPath)' rev-parse --short HEAD 2>/dev/null")
+                snap.repoCommit = head.isEmpty ? "—" : head
+                let log = self.runShell("ls -t '\(self.repoPath)/bench-logs'/gtavi-arm64-*.log 2>/dev/null | grep -v watchdog | head -n 1")
+                snap.latestLogPath = log
+                if !log.isEmpty {
+                    let fps = self.runShell("perl -pe 's/\\e\\[[0-9;]*m//g' '\(log)' | sed -n 's/.*metal frame summary.* fps=\\([0-9.]*\\).*/\\1/p' | tail -n 1")
+                    snap.latestFPS = fps.isEmpty ? "—" : "\(fps) base"
+                }
             }
 
             let iniPath = "\(self.modsPath)/mods/ViceHook.ini"
             if let ini = try? String(contentsOfFile: iniPath, encoding: .utf8) {
                 snap.storageHookSafe = ini.contains("storage_hook=0") || ini.contains("storage_hook = 0")
+            }
+            let verPath = "\(self.modsPath)/mods/Kerosene/version.txt"
+            if let ver = try? String(contentsOfFile: verPath, encoding: .utf8) {
+                let clean = ver.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { snap.keroseneVersion = clean }
             }
 
             let expected = [
@@ -191,6 +402,7 @@ final class LauncherState: ObservableObject {
                 let ok = FileManager.default.fileExists(atPath: p)
                 return ModEntry(id: id, name: name, path: p, present: ok, shaShort: ok ? self.shortSHA256(p) : "missing")
             }
+            snap.allModsReady = snap.mods.allSatisfy(\.present) && snap.storageHookSafe
             DispatchQueue.main.async { self.telemetry = snap }
         }
     }
@@ -210,12 +422,230 @@ final class LauncherState: ObservableObject {
         refreshTelemetry()
     }
 
+    // One-click official Kerosene + ViceHook installer (downloads directly from ACDevkit/Kerosene, verifies SHA-256).
+    func installOfficialMods() {
+        guard !isInstallingMods else { return }
+        isInstallingMods = true
+        modProgressText = "Checking latest official Kerosene release..."
+        statusLine = modProgressText
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let setMsg: (String) -> Void = { msg in
+                DispatchQueue.main.async { self.modProgressText = msg; self.statusLine = msg }
+            }
+            let finish: (String) -> Void = { msg in
+                DispatchQueue.main.async {
+                    self.isInstallingMods = false
+                    self.modProgressText = msg
+                    self.statusLine = msg
+                    self.refreshTelemetry()
+                }
+            }
+
+            let apis = [
+                "https://api.github.com/repos/ACDevkit/Kerosene/releases?per_page=10",
+                "https://git.kerosene.gg/api/v1/repos/ACDevKit/Kerosene/releases?limit=10",
+            ]
+            var zipAsset: GHAsset?
+            var sumsAsset: GHAsset?
+            var tag = ""
+            for api in apis {
+                guard let url = URL(string: api) else { continue }
+                var req = URLRequest(url: url, timeoutInterval: 20)
+                req.setValue("ViceMac-ModInstaller", forHTTPHeaderField: "User-Agent")
+                guard let data = try? self.fetchSync(req),
+                      let releases = try? JSONDecoder().decode([GHRelease].self, from: data) else { continue }
+                for rel in releases {
+                    let z = rel.assets.first { $0.name.lowercased().hasSuffix("victory-darner.zip") }
+                    let s = rel.assets.first { $0.name.lowercased().contains("sha256sums") }
+                    if let z = z, let s = s {
+                        zipAsset = z; sumsAsset = s; tag = rel.tag_name; break
+                    }
+                }
+                if zipAsset != nil { break }
+            }
+
+            guard let zAsset = zipAsset, let sAsset = sumsAsset,
+                  let zURL = URL(string: zAsset.browser_download_url),
+                  let sURL = URL(string: sAsset.browser_download_url) else {
+                finish("Could not reach official Kerosene releases — check internet or use Import Zip")
+                return
+            }
+
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("vicemac-mods-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: tmp) }
+            try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+
+            setMsg("Downloading \(zAsset.name)...")
+            let zipLocal = tmp.appendingPathComponent(zAsset.name)
+            guard let zipData = try? self.fetchSync(URLRequest(url: zURL, timeoutInterval: 120)),
+                  let sumsData = try? self.fetchSync(URLRequest(url: sURL, timeoutInterval: 20)),
+                  (try? zipData.write(to: zipLocal)) != nil else {
+                finish("Download failed — try again or open kerosene.gg/download")
+                return
+            }
+
+            setMsg("Verifying official SHA-256 checksum...")
+            let sumsText = String(data: sumsData, encoding: .utf8) ?? ""
+            var expectedHash: String?
+            for line in sumsText.split(whereSeparator: \.isNewline) {
+                let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                if parts.count >= 2 && parts.last!.hasSuffix(zAsset.name) {
+                    expectedHash = String(parts[0]).lowercased()
+                }
+            }
+            guard let want = expectedHash, let got = self.fullSHA256(zipLocal), got == want else {
+                finish("SHA-256 checksum mismatch — install aborted for safety")
+                return
+            }
+
+            setMsg("Unpacking Kerosene \(tag) into ~/Games/GTAVI_Mods...")
+            let unpack = tmp.appendingPathComponent("unpack")
+            try? FileManager.default.createDirectory(at: unpack, withIntermediateDirectories: true)
+            let unzip = Process()
+            unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+            unzip.arguments = ["-o", "-q", zipLocal.path, "-d", unpack.path]
+            try? unzip.run(); unzip.waitUntilExit()
+            guard unzip.terminationStatus == 0 else {
+                finish("Failed to unzip \(zAsset.name)")
+                return
+            }
+
+            self.installFromExtractedFolder(unpack)
+            DispatchQueue.main.async { self.fixViceHookIni() }
+            finish("Installed Kerosene \(tag) (SHA-256 verified, storage_hook=0 set)")
+        }
+    }
+
+    private func fetchSync(_ req: URLRequest) throws -> Data {
+        let sem = DispatchSemaphore(value: 0)
+        var outData: Data?
+        var outErr: Error?
+        URLSession.shared.dataTask(with: req) { d, _, e in
+            outData = d; outErr = e; sem.signal()
+        }.resume()
+        sem.wait()
+        if let e = outErr { throw e }
+        return outData ?? Data()
+    }
+
+    private func installFromExtractedFolder(_ root: URL) {
+        let fm = FileManager.default
+        let dstBin = "\(modsPath)/bin"
+        let dstMods = "\(modsPath)/mods"
+        try? fm.createDirectory(atPath: dstBin, withIntermediateDirectories: true)
+        try? fm.createDirectory(atPath: dstMods, withIntermediateDirectories: true)
+
+        guard let en = fm.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey]) else { return }
+        while let obj = en.nextObject() as? URL {
+            let name = obj.lastPathComponent
+            let lower = name.lowercased()
+            if lower == "kerosene.asi" || lower == "vicehook.dll" {
+                let dst = URL(fileURLWithPath: "\(dstMods)/\(name)")
+                try? fm.removeItem(at: dst)
+                try? fm.copyItem(at: obj, to: dst)
+            } else if lower == "xinput1_4.dll" {
+                let dst = URL(fileURLWithPath: "\(dstBin)/xinput1_4.dll")
+                try? fm.removeItem(at: dst)
+                try? fm.copyItem(at: obj, to: dst)
+            } else if name == "Kerosene" {
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: obj.path, isDirectory: &isDir), isDir.boolValue {
+                    copyDirectoryPreservingIni(from: obj, to: URL(fileURLWithPath: "\(dstMods)/Kerosene"))
+                    en.skipDescendants()
+                }
+            }
+        }
+    }
+
+    private func copyDirectoryPreservingIni(from src: URL, to dst: URL) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dst, withIntermediateDirectories: true)
+        guard let items = try? fm.contentsOfDirectory(at: src, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
+        for item in items {
+            let target = dst.appendingPathComponent(item.lastPathComponent)
+            var isDir: ObjCBool = false
+            fm.fileExists(atPath: item.path, isDirectory: &isDir)
+            if isDir.boolValue {
+                copyDirectoryPreservingIni(from: item, to: target)
+            } else {
+                // Keep existing user .ini settings/saved cars/outfits on update.
+                if item.pathExtension.lowercased() == "ini" && fm.fileExists(atPath: target.path) { continue }
+                try? fm.removeItem(at: target)
+                try? fm.copyItem(at: item, to: target)
+            }
+        }
+    }
+
+    func importModArchiveOrFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Select Kerosene / ViceHook .zip or folder"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowedContentTypes = [.zip, .folder]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        isInstallingMods = true
+        modProgressText = "Importing \(url.lastPathComponent)..."
+        statusLine = modProgressText
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            var isDir: ObjCBool = false
+            FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+            if isDir.boolValue {
+                self.installFromExtractedFolder(url)
+            } else {
+                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("vicemac-import-\(UUID().uuidString)")
+                defer { try? FileManager.default.removeItem(at: tmp) }
+                try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+                let uz = Process()
+                uz.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+                uz.arguments = ["-o", "-q", url.path, "-d", tmp.path]
+                try? uz.run(); uz.waitUntilExit()
+                self.installFromExtractedFolder(tmp)
+            }
+            DispatchQueue.main.async {
+                self.fixViceHookIni()
+                self.isInstallingMods = false
+                self.modProgressText = "Imported mods & applied storage_hook=0"
+                self.statusLine = self.modProgressText
+                self.refreshTelemetry()
+            }
+        }
+    }
+
     func launchGame() {
+        if gameExePath.isEmpty || !FileManager.default.fileExists(atPath: gameExePath) {
+            statusLine = "Select your game executable first"
+            browseForGame()
+            return
+        }
+        guard repoReady else {
+            statusLine = "Clone ViceMac repo first (click Setup Repo)"
+            return
+        }
         let p = selectedPreset
-        var args = [launcherPath, useMods ? "--mods" : "--no-mods", p.fgFlag]
+        let shouldUseMods = useMods && telemetry.mods.allSatisfy(\.present)
+        if useMods && !shouldUseMods {
+            activeTab = "Mods"
+            statusLine = "Mods missing — click Install Official Kerosene first, or toggle Load Mods off"
+            return
+        }
+        var args = [launcherPath, shouldUseMods ? "--mods" : "--no-mods", p.fgFlag]
         if skipIntro { args.append("--skip-intro") }
-        let envPrefix = "WINMAC_UPSCALER_MODE='\(p.upscaler)' WINMAC_METAL_TEX_MIP_DROP='\(p.mipDrop)' WINMAC_DRAW_SCALE='\(p.drawScale)' WINMAC_AMBIENT_FLOOR='\(p.shadowLift)'"
-        let shellCmd = "\(envPrefix) \(args.map { "'\($0)'" }.joined(separator: " "))"
+        var envParts = [
+            "WINMAC_GAME_DIR='\(gameDirPath)'",
+            "WINMAC_GAME_EXE='\(gameExePath)'",
+            "WINMAC_MODS_DIR='\(modsPath)'",
+            "WINMAC_UPSCALER_MODE='\(p.upscaler)'",
+            "WINMAC_METAL_TEX_MIP_DROP='\(p.mipDrop)'",
+            "WINMAC_DRAW_SCALE='\(p.drawScale)'",
+            "WINMAC_AMBIENT_FLOOR='\(p.shadowLift)'",
+        ]
+        if !repoPath.isEmpty { envParts.insert("WINMAC_REPO='\(repoPath)'", at: 0) }
+        let shellCmd = "\(envParts.joined(separator: " ")) \(args.map { "'\($0)'" }.joined(separator: " "))"
         let script = "tell application \"Terminal\" to do script \"\(shellCmd.replacingOccurrences(of: "\"", with: "\\\""))\""
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -225,6 +655,7 @@ final class LauncherState: ObservableObject {
     }
 
     func runUpdate() {
+        guard !repoPath.isEmpty else { cloneRepo(); return }
         let script = "tell application \"Terminal\" to do script \"'\(repoPath)/presets/16gb-m5/update.sh'\""
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -234,6 +665,7 @@ final class LauncherState: ObservableObject {
     }
 
     func createBugReport() {
+        guard !repoPath.isEmpty else { statusLine = "ViceMac repo not found"; return }
         statusLine = "Packing anonymized bug report..."
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
@@ -254,8 +686,19 @@ final class LauncherState: ObservableObject {
         NSWorkspace.shared.open(URL(fileURLWithPath: settingsPath))
     }
 
+    func openModsFolder() {
+        try? FileManager.default.createDirectory(atPath: modsPath, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(URL(fileURLWithPath: modsPath))
+    }
+
     func openRepo() {
         if let url = URL(string: "https://github.com/Dhwaj1108/ViceMac") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func openKeroseneSite() {
+        if let url = URL(string: "https://kerosene.gg/download/") {
             NSWorkspace.shared.open(url)
         }
     }
@@ -268,7 +711,11 @@ final class LauncherState: ObservableObject {
             }
         }
         list.append(contentsOf: [
-            PaletteCommand(id: "launch", title: "Launch ViceMac", subtitle: "Start game with current preset & toggles", symbol: "play.fill") { self.launchGame() },
+            PaletteCommand(id: "launch", title: "Launch ViceMac", subtitle: "Start game with current preset & auto-detected exe", symbol: "play.fill") { self.launchGame() },
+            PaletteCommand(id: "scan-game", title: "Rescan Game Files", subtitle: "Auto-find game_scarlett_master.exe & shaders.rpf", symbol: "sparkle.magnifyingglass") { self.scanForGame() },
+            PaletteCommand(id: "browse-game", title: "Browse Game Folder / .exe…", subtitle: "Manually pick game_scarlett_master.exe", symbol: "folder") { self.browseForGame() },
+            PaletteCommand(id: "install-mods", title: "Install / Update Kerosene + ViceHook", subtitle: "1-click official release with SHA-256 verification", symbol: "arrow.down.circle.fill") { self.activeTab = "Mods"; self.installOfficialMods() },
+            PaletteCommand(id: "import-mods", title: "Import Mod Zip / Folder…", subtitle: "Offline install into ~/Games/GTAVI_Mods", symbol: "square.and.arrow.down") { self.importModArchiveOrFolder() },
             PaletteCommand(id: "update", title: "Update ViceMac", subtitle: "Git pull + preserve saves/shaders", symbol: "arrow.triangle.2.circlepath") { self.runUpdate() },
             PaletteCommand(id: "bug", title: "Export Bug Report (.zip)", subtitle: "Anonymized latest log + M5 specs to Desktop", symbol: "ladybug.fill") { self.createBugReport() },
             PaletteCommand(id: "log", title: "Open Latest Session Log", subtitle: "Inspect latest benchmark log", symbol: "doc.text.magnifyingglass") { self.openLatestLog() },
@@ -314,7 +761,7 @@ struct ContentView: View {
                 commandPaletteOverlay
             }
         }
-        .frame(minWidth: 920, minHeight: 620)
+        .frame(minWidth: 940, minHeight: 640)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             state.refreshTelemetry()
         }
@@ -377,6 +824,9 @@ struct ContentView: View {
                         Image(systemName: tab == "Home" ? "play.rectangle.fill" : tab == "Mods" ? "puzzlepiece.extension.fill" : "wrench.and.screwdriver.fill")
                         Text(tab).font(.system(size: 13, weight: .semibold))
                         Spacer()
+                        if tab == "Mods" && !state.telemetry.allModsReady {
+                            Circle().fill(Color.orange).frame(width: 7, height: 7)
+                        }
                     }
                     .padding(.horizontal, 12).padding(.vertical, 9)
                     .background(state.activeTab == tab ? state.theme.accentA.opacity(0.22) : Color.clear)
@@ -404,7 +854,7 @@ struct ContentView: View {
 
     private var mainPanel: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 16) {
                 telemetryStrip
                 if state.activeTab == "Home" {
                     homeTab
@@ -440,8 +890,38 @@ struct ContentView: View {
         .clipShape(RoundedRectangle(cornerRadius: 11))
     }
 
+    private var gameLocationCard: some View {
+        HStack(spacing: 12) {
+            Image(systemName: state.gameExePath.isEmpty ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .font(.system(size: 16))
+                .foregroundColor(state.gameExePath.isEmpty ? .orange : .green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(state.gameExePath.isEmpty ? "Game Executable Not Found" : "Game Detected Automatically")
+                    .font(.system(size: 12.5, weight: .bold)).foregroundColor(.white)
+                Text(state.gameExePath.isEmpty ? "Scans ~/Games, ~/Downloads, ~/Desktop, ~/Documents & external SSDs" : "\(state.gameExePath)\(state.hasShadersRpf ? "  •  shaders.rpf ✓" : "")")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.65))
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            Spacer()
+            if !state.repoReady {
+                Button("Setup Repo") { state.cloneRepo() }.buttonStyle(.borderedProminent)
+            }
+            Button(state.isScanningGame ? "Scanning…" : "Rescan") { state.scanForGame() }
+                .disabled(state.isScanningGame)
+                .buttonStyle(.bordered)
+            Button("Browse…") { state.browseForGame() }
+                .buttonStyle(.bordered)
+        }
+        .padding(12)
+        .background(state.theme.cardBg)
+        .overlay(RoundedRectangle(cornerRadius: 11).stroke(state.gameExePath.isEmpty ? Color.orange.opacity(0.45) : Color.green.opacity(0.3), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 11))
+    }
+
     private var homeTab: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
+            gameLocationCard
             Text("Performance Presets").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                 ForEach(allPresets) { preset in
@@ -480,6 +960,16 @@ struct ContentView: View {
                     .toggleStyle(.switch)
                     .foregroundColor(.white.opacity(0.9))
                 Spacer()
+                if !state.telemetry.allModsReady {
+                    Button {
+                        state.activeTab = "Mods"
+                    } label: {
+                        Label("Install Mods", systemImage: "arrow.down.circle.fill")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundColor(.orange)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
             .padding(12)
             .background(state.theme.cardBg)
@@ -525,10 +1015,44 @@ struct ContentView: View {
     private var modsTab: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Mods & SHA-256 Verification").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Built-In Mod Installer & Verification").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+                    Text("Fetches official Kerosene + ViceHook directly from ACDevkit/Kerosene (SHA-256 verified) • Version: \(state.telemetry.keroseneVersion)")
+                        .font(.system(size: 11)).foregroundColor(.white.opacity(0.6))
+                }
                 Spacer()
                 Button("Refresh") { state.refreshTelemetry() }.buttonStyle(.bordered)
             }
+
+            HStack(spacing: 10) {
+                Button {
+                    state.installOfficialMods()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: state.isInstallingMods ? "arrow.triangle.2.circlepath" : "arrow.down.circle.fill")
+                        Text(state.isInstallingMods ? "Installing…" : "1-Click Install / Update Kerosene + ViceHook")
+                            .font(.system(size: 12.5, weight: .bold))
+                    }
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(state.theme.gradient)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .disabled(state.isInstallingMods)
+                .buttonStyle(.plain)
+
+                Button("Import Zip / Folder…") { state.importModArchiveOrFolder() }.buttonStyle(.bordered)
+                Button("Open Mods Folder") { state.openModsFolder() }.buttonStyle(.bordered)
+                Button("kerosene.gg") { state.openKeroseneSite() }.buttonStyle(.bordered)
+            }
+
+            if !state.modProgressText.isEmpty {
+                Text(state.modProgressText)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundColor(state.theme.accentB)
+                    .padding(.horizontal, 4)
+            }
+
             ForEach(state.telemetry.mods) { mod in
                 HStack {
                     Image(systemName: mod.present ? "checkmark.circle.fill" : "xmark.circle.fill")
@@ -558,16 +1082,22 @@ struct ContentView: View {
             .padding(12)
             .background(state.theme.cardBg)
             .clipShape(RoundedRectangle(cornerRadius: 10))
+
+            Text("Note: No third-party mod binaries are bundled in ViceMac's Git repo — the 1-click installer pulls directly from the official Kerosene release (with SHA-256 verification) and preserves your existing .ini settings, outfits, and saved cars. If xinput1_4.dll is not included in the zip, place your macOS ViceHook xinput1_4.dll proxy in ~/Games/GTAVI_Mods/bin/.")
+                .font(.system(size: 10.5))
+                .foregroundColor(.white.opacity(0.5))
         }
     }
 
     private var toolsTab: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Diagnostics & Files").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+            toolRow("Rescan Game Files", "Searches ~/Games, ~/Downloads, ~/Desktop, ~/Documents, and external SSDs for game_scarlett_master.exe.", "sparkle.magnifyingglass") { state.scanForGame() }
             toolRow("Export Anonymized Bug Report (.zip)", "Packs latest session log, watchdog, settings.ini, M5 specs, and mod hashes.", "ladybug.fill") { state.createBugReport() }
             toolRow("Update ViceMac (Preserve Saves & Shaders)", "Runs presets/16gb-m5/update.sh without wiping game files or pipeline caches.", "arrow.triangle.2.circlepath") { state.runUpdate() }
             toolRow("Open Latest Benchmark Log", "Opens your newest gtavi-arm64-*.log.", "doc.text") { state.openLatestLog() }
             toolRow("Open settings.ini", "Opens your live F10 settings file.", "slider.horizontal.3") { state.openSettingsIni() }
+            toolRow("Open Mods Folder", "Opens ~/Games/GTAVI_Mods in Finder.", "folder") { state.openModsFolder() }
             toolRow("Open GitHub Repo", "github.com/Dhwaj1108/ViceMac (GPL-3.0, credits WinMac by sahib453)", "link") { state.openRepo() }
         }
     }
