@@ -673,6 +673,37 @@ pub(crate) fn promote_current_thread_qos(realtime: bool) -> (bool, i32, i64, i64
     (status == 0 && args.ok != 0, status, args.qos_rc as i64, args.rt_kr as i64)
 }
 
+/// Promotes the calling macOS thread to `QOS_CLASS_USER_INTERACTIVE` with a
+/// relative priority in `-15..=0` (`0` = top interactive, `-3` = submit callers,
+/// `-6` = command-list recording). Adapted from `dartersfloss/hayt` (#169, GPL-3.0).
+/// Returns `(ok, status, qos_rc, rt_kr)`.
+#[allow(dead_code)]
+pub(crate) fn promote_current_thread_qos_rel(relative: i32) -> (bool, i32, i64, i64) {
+    const QOS_CLASS_USER_INTERACTIVE: u64 = 0x21;
+    let bridge = if let Some(&b) = SHARED.get() {
+        b
+    } else if let Ok(b) = Bridge::load() {
+        let _ = SHARED.set(b);
+        b
+    } else {
+        return (false, -1, -1, -1);
+    };
+    let clamped = relative.clamp(-15, 0);
+    let mut args = ThreadQosArgs {
+        qos_class: QOS_CLASS_USER_INTERACTIVE,
+        relative: clamped as i64 as u64,
+        rt_period_ns: 0,
+        rt_comp_ns: 0,
+        rt_constraint_ns: 0,
+        ok: 0,
+        qos_rc: 0,
+        rt_kr: 0,
+    };
+    // SAFETY: `ThreadQosArgs` matches `struct thread_qos_args` in `metal-bridge.sh`.
+    let status = unsafe { bridge.call(Call::ThreadQos, &mut args) };
+    (status == 0 && args.ok != 0, status, args.qos_rc as i64, args.rt_kr as i64)
+}
+
 /// Raises a normal-importance command-list recording thread to Mach precedence `importance` (1..=31)
 /// through the Metal Unix bridge without lowering threads already placed higher.
 /// Returns `(raised, status, previous_importance, kr)`.

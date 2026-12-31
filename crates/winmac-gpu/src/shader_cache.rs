@@ -740,6 +740,14 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    let key = if options.own_reads {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"own reads 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And the float shortcuts (`WINMAC_FAST_MATH=1`); off, nothing.
     let key = if options.fast_math {
         let mut h = blake3::Hasher::new();
@@ -946,6 +954,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         nan_bits: crate::mac_switches::nan_bits(),
         halves_order: false,
         shader_clean: crate::mac_switches::shader_clean(),
+        own_reads: crate::mac_switches::nofence(),
         fast_math: crate::mac_switches::fast_math(),
         halves_fast_first: crate::mac_switches::fast_first(),
         halves_exec_ballot: crate::mac_switches::exec_ballot(),
@@ -1060,6 +1069,12 @@ pub(crate) fn host_shader_with(
     let mut options = options;
     // One program at a time, if the switch lists hashes (mac).
     options.uav_size_level0 = crate::mac_switches::uav_size_level0_for(container);
+    if options.own_reads {
+        options.own_reads = crate::mac_switches::nofence_for(container);
+        if options.own_reads {
+            tracing::info!("WINMAC_NOFENCE: own_reads pass enabled for compute shader");
+        }
+    }
     // A program's walks as host ray queries (mac): not a replaced program's, and one program at
     // a time if the switch lists hashes.
     options.ray_queries = crate::mac_switches::ray_queries_for(container);
@@ -1900,6 +1915,14 @@ mod tests {
 
     /// `WINMAC_SHADER_CLEAN` changes translations, so the cache keys on it
     /// and on which passes; off, the key is the one without it.
+    #[test]
+    fn the_cache_keys_on_own_reads() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { own_reads: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+        assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { own_reads: false, ..off }));
+    }
+
     #[test]
     fn the_cache_keys_on_shader_clean() {
         let off = winmac_shader::emit::Options::default();

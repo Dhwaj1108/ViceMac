@@ -2301,8 +2301,20 @@ fn reap_batch(
     } else {
         false
     };
-    if (run_evict_tex || for_target) && latest_frame > 0 {
-        super::texture::evict_unused(latest_frame);
+    // Spread housekeeping sweeps across frames 1, 3, 5, 7, 9 of every 15-frame cycle
+    // (adapted from `dartersfloss/hayt` #152, GPL-3.0-or-later); run all immediately if over budget.
+    if latest_frame > 0 {
+        if for_target {
+            super::texture::evict_unused(latest_frame, None);
+        } else {
+            let phase = latest_frame % 15;
+            if matches!(phase, 1 | 3 | 5 | 7 | 9) {
+                super::texture::evict_unused(latest_frame, Some(phase));
+            }
+            if run_evict_tex {
+                super::texture::evict_unused(latest_frame, Some(0));
+            }
+        }
     }
     if (run_evict_typed || for_target) && latest_frame > 0 {
         crate::descriptor::metal::evict_unused_typed(latest_frame);

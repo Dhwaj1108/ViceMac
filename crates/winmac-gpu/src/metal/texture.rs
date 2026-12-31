@@ -751,12 +751,43 @@ pub(crate) fn request_force_evict() {
 /// memory is past the governor's target the fixed thresholds below do not
 /// hold the pass back: the longest unused go until what was let go covers
 /// the excess, whatever the sum of the unused.
-pub(crate) fn evict_unused(frame: u64) {
-    tidy_prepared(frame);
-    evict_dead_targets(frame);
-    evict_stale_pool();
-    evict_remade();
-    super::poolheap::frame(frame);
+/// Runs one housekeeping sweep per frame (`part = Some(1|3|5|7|9)`) to avoid
+/// stacking all five sweeps into a single hitchy frame (adapted from
+/// `dartersfloss/hayt` #152, GPL-3.0-or-later). Pass `None` under pressure.
+pub(crate) fn evict_unused(frame: u64, part: Option<u64>) {
+    match part {
+        None => {
+            tidy_prepared(frame);
+            evict_dead_targets(frame);
+            evict_stale_pool();
+            evict_remade();
+            super::poolheap::frame(frame);
+        }
+        Some(1) => {
+            tidy_prepared(frame);
+            return;
+        }
+        Some(3) => {
+            evict_dead_targets(frame);
+            return;
+        }
+        Some(5) => {
+            evict_stale_pool();
+            return;
+        }
+        Some(7) => {
+            evict_remade();
+            return;
+        }
+        Some(9) => {
+            super::poolheap::frame(frame);
+            return;
+        }
+        Some(0) => {
+            // Sweeps already ran individually on phases 1/3/5/7/9; continue to LRU cold eviction below.
+        }
+        Some(_) => return,
+    }
     // What was last used at or before this frame is idle (`WINMAC_IDLE_TEXTURE_MEMORY`; none: off).
     let idle = crate::idle_memory::tick(frame);
     if let Some(idle) = idle {

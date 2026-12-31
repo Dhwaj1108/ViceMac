@@ -141,7 +141,7 @@ final class LauncherState: ObservableObject {
     @Published var brewReady: Bool = false
 
     // In-app self-updater (GitHub Releases)
-    @Published var currentVersion: String = "0.1.24"
+    @Published var currentVersion: String = "0.1.25"
     @Published var latestReleaseTag: String = ""
     @Published var latestAppZipURL: String = ""
     @Published var latestReleasePageURL: String = ""
@@ -150,11 +150,35 @@ final class LauncherState: ObservableObject {
     @Published var isUpdatingApp: Bool = false
     @Published var updateStatusText: String = ""
 
+    // Pre-launch low-memory check (adapted from TheHandsomeShr3k/HybridMac 974da29a, GPL-3.0).
+    struct HeavyApp: Identifiable {
+        let id: String
+        let name: String
+        let bundleID: String
+        let gb: Double
+        let app: NSRunningApplication
+    }
+    struct MemoryWarningState {
+        let macGB: Double
+        let gameGB: Double
+        let macOSBaseGB: Double
+        let apps: [HeavyApp]
+        var selectedIDs: Set<String>
+        var quitting: Bool = false
+        var stillOpen: [String] = []
+        var totalAppsGB: Double { apps.reduce(0) { $0 + $1.gb } }
+        var selectedGB: Double { apps.reduce(0) { $0 + (selectedIDs.contains($1.id) ? $1.gb : 0) } }
+        var fitsAfterQuit: Bool { gameGB + macOSBaseGB + (totalAppsGB - selectedGB) <= macGB }
+    }
+    @Published var memoryWarning: MemoryWarningState? = nil
+    @Published var skipMemoryWarning: Bool = false
+
     let modsPath: String
     let settingsPath: String
     private let defaults = UserDefaults.standard
     private let gameExeKey = "vicemac.gameExePath"
     private let repoPathKey = "vicemac.repoPath"
+    private let skipMemWarnKey = "vicemac.skipMemoryWarning"
 
     var gameDirPath: String {
         gameExePath.isEmpty ? "" : (gameExePath as NSString).deletingLastPathComponent
@@ -187,6 +211,7 @@ final class LauncherState: ObservableObject {
         let home = NSHomeDirectory()
         modsPath = "\(home)/Games/GTAVI_Mods"
         settingsPath = "\(home)/Library/Application Support/WinMac/Saves/7952987A/settings.ini"
+        skipMemoryWarning = defaults.bool(forKey: skipMemWarnKey)
         if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
             currentVersion = v
         }
@@ -956,12 +981,159 @@ final class LauncherState: ObservableObject {
         }
     }
 
+    func setSkipMemoryWarning(_ skip: Bool) {
+        skipMemoryWarning = skip
+        defaults.set(skip, forKey: skipMemWarnKey)
+    }
+
+    private func estimatedGameMemoryGB(for preset: LaunchPreset) -> Double {
+        let fgExtra = preset.fgFlag == "--no-fg" ? 0.0 : 0.3
+        let draw = Double(preset.drawScale) ?? 0.65
+        let drawExtra = max(-0.2, min(0.6, (draw - 0.5) * 0.8))
+        return 12.4 + fgExtra + drawExtra
+    }
+
+    private func detectMemoryWarning() -> MemoryWarningState? {
+        guard !skipMemoryWarning else { return nil }
+        let macGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
+        guard macGB > 0 else { return nil }
+
+        let psOut = runShell("ps -axo pid=,ppid=,rss=")
+        var children: [Int32: [Int32]] = [:]
+        var rssKB: [Int32: Double] = [:]
+        for line in psOut.split(whereSeparator: \.isNewline) {
+            let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count >= 3,
+                  let pid = Int32(parts[0]),
+                  let ppid = Int32(parts[1]),
+                  let kb = Double(parts[2]) else { continue }
+            rssKB[pid] = kb
+            children[ppid, default: []].append(pid)
+        }
+        func subtreeRSS(_ root: Int32) -> Double {
+            var total = 0.0
+            var stack: [Int32] = [root]
+            var seen: Set<Int32> = [root]
+            while let p = stack.popLast() {
+                total += rssKB[p] ?? 0
+                for c in children[p] ?? [] where !seen.contains(c) {
+                    seen.insert(c)
+                    stack.append(c)
+                }
+            }
+            return total
+        }
+
+        let selfID = Bundle.main.bundleIdentifier ?? "dev.vicemac.launcher"
+        let excludedIDs: Set<String> = [
+            selfID,
+            "com.apple.finder",
+            "com.apple.dock",
+            "com.apple.systemuiserver",
+            "com.apple.controlcenter",
+            "com.apple.notificationcenterui",
+            "com.apple.Spotlight",
+            "com.apple.loginwindow",
+            "com.apple.Terminal",
+        ]
+        var heavy: [HeavyApp] = []
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && !app.isTerminated {
+            let bid = app.bundleIdentifier ?? ""
+            if excludedIDs.contains(bid) { continue }
+            let name = app.bundleURL?.deletingPathExtension().lastPathComponent
+                ?? app.localizedName
+                ?? "App"
+            if name.hasPrefix("ViceMac") { continue }
+            let gb = subtreeRSS(app.processIdentifier) / (1024.0 * 1024.0)
+            if gb >= 0.25 {
+                heavy.append(HeavyApp(id: "\(app.processIdentifier)", name: name, bundleID: bid, gb: (gb * 10).rounded() / 10, app: app))
+            }
+        }
+        heavy.sort { $0.gb > $1.gb }
+        let top = Array(heavy.prefix(6))
+        let totalAppsGB = top.reduce(0) { $0 + $1.gb }
+        let gameGB = estimatedGameMemoryGB(for: selectedPreset)
+        let macOSBaseGB = min(2.6, macGB * 0.14)
+        // Only interrupt when quitting open apps frees >= 1.5 GB AND the game wouldn't fit comfortably beside them.
+        guard totalAppsGB >= 1.5, gameGB + macOSBaseGB + totalAppsGB > macGB else { return nil }
+        return MemoryWarningState(
+            macGB: macGB,
+            gameGB: (gameGB * 10).rounded() / 10,
+            macOSBaseGB: (macOSBaseGB * 10).rounded() / 10,
+            apps: top,
+            selectedIDs: Set(top.map(\.id))
+        )
+    }
+
     func launchGame() {
         if gameExePath.isEmpty || !FileManager.default.fileExists(atPath: gameExePath) {
             statusLine = "Select your game executable first"
             browseForGame()
             return
         }
+        guard repoReady else {
+            statusLine = "Clone ViceMac repo first (click Setup Repo)"
+            return
+        }
+        let rosettaScript = "\(repoPath)/presets/16gb-m5/launch-16gb.sh"
+        if useRosettaFallback && FileManager.default.fileExists(atPath: rosettaScript) && !rosettaWineReady {
+            statusLine = "Rosetta Wine not found — click Setup Rosetta first"
+            return
+        }
+        if !useRosettaFallback && !arm64WineReady {
+            statusLine = "ARM64 Wine not installed — click Install ARM64 Wine (or switch to Rosetta fallback)"
+            return
+        }
+        let shouldUseMods = useMods && telemetry.mods.allSatisfy(\.present)
+        if !useRosettaFallback && useMods && !shouldUseMods {
+            activeTab = "Mods"
+            statusLine = "Mods missing — click Install Official Kerosene first, or toggle Load Mods off"
+            return
+        }
+        if let warn = detectMemoryWarning() {
+            memoryWarning = warn
+            statusLine = "Memory tight — review open apps before launching"
+            return
+        }
+        performLaunch()
+    }
+
+    func quitSelectedAppsAndLaunch() {
+        guard var warn = memoryWarning, !warn.quitting else { return }
+        let chosen = warn.apps.filter { warn.selectedIDs.contains($0.id) }
+        guard !chosen.isEmpty else {
+            memoryWarning = nil
+            performLaunch()
+            return
+        }
+        warn.quitting = true
+        warn.stillOpen = []
+        memoryWarning = warn
+        for item in chosen {
+            item.app.terminate()
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var remaining: [String] = []
+            for _ in 0..<60 {
+                let alive = chosen.filter { !$0.app.isTerminated }
+                if alive.isEmpty { remaining = []; break }
+                remaining = alive.map(\.name)
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if remaining.isEmpty {
+                    self.memoryWarning = nil
+                    self.performLaunch()
+                } else {
+                    self.memoryWarning?.quitting = false
+                    self.memoryWarning?.stillOpen = remaining
+                }
+            }
+        }
+    }
+
+    func performLaunch() {
         guard repoReady else {
             statusLine = "Clone ViceMac repo first (click Setup Repo)"
             return
@@ -1128,6 +1300,9 @@ struct ContentView: View {
 
             if state.showPalette {
                 commandPaletteOverlay
+            }
+            if let warn = state.memoryWarning {
+                memoryWarningOverlay(warn)
             }
         }
         .frame(minWidth: 940, minHeight: 640)
@@ -1674,6 +1849,11 @@ struct ContentView: View {
             toolRow("Open settings.ini", "Opens your live F10 settings file.", "slider.horizontal.3") { state.openSettingsIni() }
             toolRow("Open Mods Folder", "Opens ~/Games/GTAVI_Mods in Finder.", "folder") { state.openModsFolder() }
             toolRow("Open GitHub Repo", "github.com/Dhwaj1108/ViceMac (GPL-3.0, credits WinMac by sahib453)", "link") { state.openRepo() }
+            toolRow(state.skipMemoryWarning ? "Re-enable Low-RAM Pre-Launch Check" : "Pre-Launch Low-RAM Check: ON",
+                    "Warns before launching when background apps take too much unified memory.", "memorychip.fill") {
+                state.setSkipMemoryWarning(!state.skipMemoryWarning)
+                state.statusLine = state.skipMemoryWarning ? "Pre-launch low-RAM check disabled" : "Pre-launch low-RAM check enabled"
+            }
         }
     }
 
@@ -1705,6 +1885,95 @@ struct ContentView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 8)
+    }
+
+    private func memoryWarningOverlay(_ warn: LauncherState.MemoryWarningState) -> some View {
+        ZStack {
+            Color.black.opacity(0.62).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    Image(systemName: "memorychip.fill").font(.system(size: 18)).foregroundColor(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Memory is tight before launch").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+                        Text(String(format: "Preset needs ~%.1f GB of your %.0f GB. Open apps hold %.1f GB.", warn.gameGB, warn.macGB, warn.totalAppsGB))
+                            .font(.system(size: 11.5)).foregroundColor(.white.opacity(0.7))
+                    }
+                    Spacer()
+                }
+                VStack(spacing: 6) {
+                    ForEach(warn.apps) { item in
+                        let checked = warn.selectedIDs.contains(item.id)
+                        Button {
+                            guard !warn.quitting else { return }
+                            if checked {
+                                state.memoryWarning?.selectedIDs.remove(item.id)
+                            } else {
+                                state.memoryWarning?.selectedIDs.insert(item.id)
+                            }
+                            state.memoryWarning?.stillOpen = []
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                    .foregroundColor(checked ? state.theme.accentA : .white.opacity(0.45))
+                                Text(item.name).font(.system(size: 12.5, weight: .semibold)).foregroundColor(.white)
+                                Spacer()
+                                Text(String(format: "%.1f GB", item.gb))
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundColor(.white.opacity(0.75))
+                            }
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(Color.white.opacity(checked ? 0.08 : 0.03))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                if !warn.stillOpen.isEmpty {
+                    Text("Still open: \(warn.stillOpen.joined(separator: ", ")) (maybe asking to save unsaved work).")
+                        .font(.system(size: 11)).foregroundColor(.orange)
+                } else {
+                    Text(String(format: "Quitting selected frees %.1f GB — %@", warn.selectedGB, warn.fitsAfterQuit ? "game fits cleanly." : "still tight, but reduces swap stutters."))
+                        .font(.system(size: 11)).foregroundColor(warn.fitsAfterQuit ? .green : .white.opacity(0.65))
+                }
+                Text("Works just like ⌘Q so apps can ask you to save before closing. No app names are ever logged.")
+                    .font(.system(size: 10)).foregroundColor(.white.opacity(0.45))
+                HStack(spacing: 10) {
+                    Button("Don't Ask Again") {
+                        state.setSkipMemoryWarning(true)
+                        state.memoryWarning = nil
+                        state.performLaunch()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.55))
+                    Spacer()
+                    Button("Cancel") { state.memoryWarning = nil }.buttonStyle(.bordered)
+                    Button("Launch Anyway") {
+                        state.memoryWarning = nil
+                        state.performLaunch()
+                    }
+                    .buttonStyle(.bordered)
+                    Button {
+                        state.quitSelectedAppsAndLaunch()
+                    } label: {
+                        Text(warn.quitting ? "Quitting…" : "Quit Selected & Launch")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .background(state.theme.gradient)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(warn.quitting)
+                }
+            }
+            .padding(20)
+            .frame(width: 520)
+            .background(state.theme.bgTop.opacity(0.98))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(state.theme.gradient, lineWidth: 1.5))
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .shadow(color: .black.opacity(0.65), radius: 28, y: 12)
+        }
     }
 
     private var commandPaletteOverlay: some View {

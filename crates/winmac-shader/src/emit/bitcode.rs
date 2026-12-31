@@ -12,6 +12,9 @@ use crate::structure::Map;
 /// Mac: the clean-up passes over a finished module, off
 /// unless `emit::Options::shader_clean` asks for them.
 pub(crate) mod opt;
+/// `emit::Options::own_reads` (`WINMAC_NOFENCE`): re-annotates pre-write heap UAV
+/// texture loads in compute shaders as read-only SRV handles.
+pub(crate) mod own_reads;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Ty(u32);

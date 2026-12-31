@@ -1167,6 +1167,10 @@ pub struct Options {
     /// exponent-interval tracking, and `f32` guarded writes
     /// (`WINMAC_AGX_FAST_VALU=1`). Off by default; the shader cache keys on it.
     pub agx_fast_valu: bool,
+    /// `WINMAC_NOFENCE`: in compute shaders, re-annotate pre-write heap UAV
+    /// texture loads as read-only views (`UNORDERED | COUNTER` cleared, mip 0)
+    /// to avoid unnecessary texture fences. Off by default; the shader cache keys on it.
+    pub own_reads: bool,
     pub reflection_limit: Option<u32>,
     /// With [`Options::view_marks`]: no read marks (module notes, "Read
     /// marks"); write marks as before. The host then never learns which
@@ -1688,6 +1692,7 @@ fn emit_pruned(
     // Mac (`Options::shader_clean`): the modules made from here on get the
     // clean-up passes.
     let _clean = shader::CleanScope::new(options.shader_clean);
+    let _own_reads = shader::OwnReadsScope::new(options.own_reads);
     // Mac (`Options::halves_walk`): the program with its hand-overs opened
     // to every lane, where that makes it exact.
     // Mac (`Options::ray_queries`): the program with its walks of a

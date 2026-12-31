@@ -10,6 +10,22 @@ thread_local! {
     /// The clean-up passes ([`opt`]) that [`Shader::new`] gives the programs
     /// this thread makes, while a [`CleanScope`] says so (mac).
     static CLEAN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Whether [`Shader::finish`] runs `own_reads` (`WINMAC_NOFENCE`).
+    static OWN_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) struct OwnReadsScope(bool);
+
+impl OwnReadsScope {
+    pub(crate) fn new(on: bool) -> Self {
+        OwnReadsScope(OWN_READS.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for OwnReadsScope {
+    fn drop(&mut self) {
+        OWN_READS.with(|c| c.set(self.0));
+    }
 }
 
 /// Gives the programs this thread makes the clean-up passes `passes`
@@ -287,6 +303,7 @@ pub(crate) struct Shader {
     /// ([`opt`], mac; 0: none, the module as lowering made it). From the
     /// thread's [`CleanScope`] when made.
     pub clean: u32,
+    pub own_reads: bool,
 }
 
 impl Shader {
@@ -354,6 +371,7 @@ impl Shader {
             main,
             entry,
             clean: CLEAN.with(std::cell::Cell::get) | clean_in_tests(),
+            own_reads: OWN_READS.with(std::cell::Cell::get),
         }
     }
 
@@ -782,6 +800,9 @@ impl Shader {
             .then(|| opt::check::before(&mut self.m, passes, self.threads));
         if passes != 0 {
             self.m.optimise(passes);
+        }
+        if self.own_reads && self.threads.is_some() && self.mesh.is_none() && self.gs.is_none() {
+            self.m.read_before_own_writes();
         }
         // The flags of what lowering made, as the module writes it: what only
         // unread values or never-taken edges used is not written.

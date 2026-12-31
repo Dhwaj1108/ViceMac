@@ -119,3 +119,26 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+----------------------------------------------------------------------
+dartersfloss/hayt (GPL-3.0-or-later)
+https://github.com/dartersfloss/hayt
+
+- tools/macos/metal-bridge.sh (set_thread_qos), crates/winmac-gpu/src/metal/bridge.rs
+  (promote_current_thread_qos_rel), and crates/winmac-gpu/src/metal/list_priority.rs:
+  tiered pthread QoS / Mach precedence separation, USER_INTERACTIVE guard, and
+  before/after state logging (adapted from hayt #152 and #169).
+- crates/winmac-gpu/src/metal/texture.rs and crates/winmac-gpu/src/metal/memory.rs:
+  spread texture housekeeping sweeps across frames (adapted from hayt #152).
+- presets/16gb-m5/launch-arm64.sh: 16 GB DirectStorage memcache trim default
+  (adapted from hayt #152).
+- crates/winmac-shader/src/emit/bitcode/own_reads.rs and
+  crates/winmac-gpu/src/metal/light_volume.txt: opt-in WINMAC_NOFENCE pre-write UAV
+  read-only texture pass (adapted from hayt #164).
+
+----------------------------------------------------------------------
+TheHandsomeShr3k/HybridMac (GPL-3.0-or-later)
+https://github.com/TheHandsomeShr3k/HybridMac
+
+- tools/macos/vicemac-app/ViceMacApp.swift: pre-launch low-memory check and
+  graceful app-quit confirmation sheet (adapted from HybridMac 974da29a / 8dad4d74).

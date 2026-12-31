@@ -3130,3 +3130,91 @@ mod metal_rt_tests {
         assert!(metal_rt_setting(Some(" only"), None));
     }
 }
+
+/// 32 volumetric-light gather compute shaders selected by `WINMAC_NOFENCE=1`
+/// (adapted from `dartersfloss/hayt` #164, GPL-3.0-or-later).
+const LIGHT_VOLUME: &str = include_str!("metal/light_volume.txt");
+
+fn parse_nofence(raw: Option<&str>) -> Option<(bool, Vec<String>)> {
+    match raw.map(str::trim) {
+        None | Some("" | "0") => None,
+        Some("1") => Some((
+            false,
+            LIGHT_VOLUME
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        )),
+        Some(all) if all.eq_ignore_ascii_case("all") => Some((true, Vec::new())),
+        Some(list) => {
+            let hashes: Vec<String> = list
+                .split(',')
+                .map(|h| h.trim().to_ascii_lowercase())
+                .filter(|h| !h.is_empty())
+                .collect();
+            if hashes.is_empty()
+                || !hashes
+                    .iter()
+                    .all(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                tracing::warn!(
+                    list,
+                    "WINMAC_NOFENCE is neither 0, 1, all nor a comma-separated list of 16-hex hashes: off"
+                );
+                return None;
+            }
+            Some((false, hashes))
+        }
+    }
+}
+
+fn nofence_programs() -> Option<&'static (bool, Vec<String>)> {
+    static ASKED: OnceLock<Option<(bool, Vec<String>)>> = OnceLock::new();
+    ASKED
+        .get_or_init(|| {
+            let raw = std::env::var("WINMAC_NOFENCE").ok();
+            let programs = parse_nofence(raw.as_deref())?;
+            tracing::info!(
+                all = programs.0,
+                programs = programs.1.len(),
+                "WINMAC_NOFENCE: compute pre-write heap UAV texture loads use read-only views"
+            );
+            Some(programs)
+        })
+        .as_ref()
+}
+
+pub(crate) fn nofence() -> bool {
+    nofence_programs().is_some()
+}
+
+pub(crate) fn nofence_for(container: &[u8]) -> bool {
+    let Some((all, list)) = nofence_programs() else { return false };
+    if *all {
+        return true;
+    }
+    let hash16 = blake3::hash(container).to_hex()[..16].to_owned();
+    list.iter().any(|h| h.eq_ignore_ascii_case(&hash16))
+}
+
+#[cfg(test)]
+mod nofence_tests {
+    #[test]
+    fn nofence_parses_off_default_list_all_and_custom_hashes() {
+        assert!(super::parse_nofence(None).is_none());
+        assert!(super::parse_nofence(Some("")).is_none());
+        assert!(super::parse_nofence(Some("0")).is_none());
+        let (all, list) = super::parse_nofence(Some("1")).expect("1 enables built-in list");
+        assert!(!all);
+        assert_eq!(list.len(), 32);
+        assert!(list.iter().all(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit())));
+        let (all, list) = super::parse_nofence(Some(" ALL ")).expect("all enables every compute shader");
+        assert!(all && list.is_empty());
+        let (all, list) = super::parse_nofence(Some("8BBCBDA6008EAA37, 0184869d6e47e5fa")).expect("custom list");
+        assert!(!all);
+        assert_eq!(list, vec!["8bbcbda6008eaa37", "0184869d6e47e5fa"]);
+        assert!(super::parse_nofence(Some("bad")).is_none());
+    }
+}
