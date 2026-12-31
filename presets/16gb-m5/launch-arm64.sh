@@ -316,12 +316,20 @@ configure_mods() {
 
 configure_mods
 
+kill_tree() {
+  local pid="$1" sig="${2:-TERM}" child
+  for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+    kill_tree "$child" "$sig"
+  done
+  kill "-$sig" "$pid" 2>/dev/null || true
+}
+
 stop_game_cleanly() {
   [ -x "$WINESERVER_BIN" ] && WINEPREFIX="$WINEPREFIX_DIR" "$WINESERVER_BIN" -k 2>/dev/null || true
   if [ -n "${LAUNCH_PID:-}" ] && kill -0 "$LAUNCH_PID" 2>/dev/null; then
-    kill -TERM "$LAUNCH_PID" 2>/dev/null || true
+    kill_tree "$LAUNCH_PID" TERM
     sleep 2
-    kill -KILL "$LAUNCH_PID" 2>/dev/null || true
+    kill -0 "$LAUNCH_PID" 2>/dev/null && kill_tree "$LAUNCH_PID" KILL
   fi
   pkill -f "winmac\.exe|game_scarlett_master\.exe" 2>/dev/null || true
 }
@@ -368,11 +376,16 @@ while kill -0 "$LAUNCH_PID" 2>/dev/null; do
   elapsed=$((elapsed + 5))
   sys_cpu="$(ps -axo %cpu= 2>/dev/null | awk -v n="$NCPU" '{ s += $1 } END { printf "%.1f", s / n }')"
   g_cpu="$(ps -axo %cpu=,comm= 2>/dev/null | awk -v n="$NCPU" '/winmac|wine|game_scarlett|MTLCompilerService/ { s += $1 } END { printf "%.1f", s / n }')"
+  b_cpu="$(ps -axo %cpu=,comm= 2>/dev/null | awk -v n="$NCPU" '/cargo|rustc|lld-link|dxc-d3dmetal/ { s += $1 } END { printf "%.1f", s / n }')"
   therm_limit="$(pmset -g therm 2>/dev/null | awk -F'= *' '/CPU_Speed_Limit/ { print int($2); exit }')"
   therm_limit="${therm_limit:-100}"
   swap_now="$(sysctl -n vm.swapusage 2>/dev/null | awk '{ for (i=1;i<=NF;i++) if ($i=="used") { v=$(i+2); u=substr(v,length(v),1); n=substr(v,1,length(v)-1)+0; if (u=="G") printf "%.0f",n*1024; else printf "%.0f",n } }')"
   fps_now="$(perl -pe 's/\e\[[0-9;]*m//g' "$log_file" 2>/dev/null | sed -n 's/.*metal frame summary.* fps=\([0-9.]*\).*/\1/p' | tail -n 1)"
-  line="$(date '+%H:%M:%S') t=${elapsed}s sys_cpu=${sys_cpu}% game_cpu=${g_cpu}% therm_limit=${therm_limit} swap=${swap_now:-0}MiB fps=${fps_now:-0}"
+  state_note=""
+  if awk -v b="${b_cpu:-0}" 'BEGIN { exit !(b > 0.5) }'; then
+    state_note=" build_cpu=${b_cpu}% (compiling winmac.exe)"
+  fi
+  line="$(date '+%H:%M:%S') t=${elapsed}s sys_cpu=${sys_cpu}% game_cpu=${g_cpu}%${state_note} therm_limit=${therm_limit} swap=${swap_now:-0}MiB fps=${fps_now:-0}"
   echo "[ViceMac Watchdog] $line"
   echo "$line" >> "$watch_log"
   if [ "$TEST_SECONDS" -gt 0 ] && [ "$elapsed" -ge "$TEST_SECONDS" ]; then
