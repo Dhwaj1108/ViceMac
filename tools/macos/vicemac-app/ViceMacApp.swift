@@ -148,7 +148,7 @@ final class LauncherState: ObservableObject {
     @Published var brewReady: Bool = false
 
     // In-app self-updater (GitHub Releases)
-    @Published var currentVersion: String = "0.1.27"
+    @Published var currentVersion: String = "0.1.28"
     @Published var autoProfileLabel: String = "Auto-Detecting Chip…"
     @Published var latestReleaseTag: String = ""
     @Published var latestAppZipURL: String = ""
@@ -457,6 +457,10 @@ final class LauncherState: ObservableObject {
         }
     }
 
+    private func sq(_ s: String) -> String {
+        return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
     private func parseVersion(_ raw: String) -> [Int] {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.hasPrefix("v") || s.hasPrefix("V") { s.removeFirst() }
@@ -475,6 +479,39 @@ final class LauncherState: ObservableObject {
         return false
     }
 
+    private func preferredInstallURL(from appURL: URL) -> URL {
+        let fm = FileManager.default
+        let std = appURL.standardizedFileURL
+        let path = std.path
+        let isTranslocated = path.contains("/AppTranslocation/") || path.hasPrefix("/Volumes/")
+        let isTemp = path.hasPrefix(NSTemporaryDirectory()) || path.hasPrefix("/private/var/folders/")
+        if std.pathExtension == "app" && !isTranslocated && !isTemp {
+            return std
+        }
+        // Running from App Translocation, a DMG, or a temp folder: install cleanly into Applications.
+        let systemApps = URL(fileURLWithPath: "/Applications")
+        if fm.isWritableFile(atPath: systemApps.path) {
+            return systemApps.appendingPathComponent("ViceMac.app")
+        }
+        let userApps = URL(fileURLWithPath: "\(NSHomeDirectory())/Applications")
+        try? fm.createDirectory(at: userApps, withIntermediateDirectories: true)
+        return userApps.appendingPathComponent("ViceMac.app")
+    }
+
+    private func resolveLatestReleaseFallback() -> (tag: String, zipURL: String, pageURL: String)? {
+        guard let url = URL(string: "https://github.com/Dhwaj1108/ViceMac/releases/latest") else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.httpMethod = "HEAD"
+        req.setValue("ViceMac-Updater/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        guard let (_, resp) = try? fetchSyncChecked(req),
+              let finalURL = resp.url,
+              finalURL.path.contains("/releases/tag/") else { return nil }
+        let tag = finalURL.lastPathComponent
+        guard !tag.isEmpty, tag != "latest" else { return nil }
+        let zip = "https://github.com/Dhwaj1108/ViceMac/releases/download/\(tag)/ViceMac-macOS-arm64.zip"
+        return (tag, zip, finalURL.absoluteString)
+    }
+
     func checkForAppUpdate(silent: Bool = false) {
         guard !isCheckingUpdate else { return }
         isCheckingUpdate = true
@@ -484,31 +521,49 @@ final class LauncherState: ObservableObject {
         }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
-            guard let url = URL(string: "https://api.github.com/repos/Dhwaj1108/ViceMac/releases/latest") else {
-                DispatchQueue.main.async { self.isCheckingUpdate = false }
-                return
+            var found: (tag: String, zipURL: String, pageURL: String)?
+            var errDetail = ""
+            if let url = URL(string: "https://api.github.com/repos/Dhwaj1108/ViceMac/releases/latest") {
+                var req = URLRequest(url: url, timeoutInterval: 15)
+                req.setValue("ViceMac-Updater/\(self.currentVersion)", forHTTPHeaderField: "User-Agent")
+                req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                do {
+                    let (data, _) = try self.fetchSyncChecked(req)
+                    if let rel = try? JSONDecoder().decode(GHRelease.self, from: data) {
+                        let zip = rel.assets.first { $0.name.lowercased() == "vicemac-macos-arm64.zip" }
+                            ?? rel.assets.first { $0.name.lowercased().hasSuffix(".zip") && $0.name.lowercased().contains("vicemac") }
+                        let page = rel.html_url ?? "https://github.com/Dhwaj1108/ViceMac/releases/latest"
+                        found = (rel.tag_name, zip?.browser_download_url ?? "", page)
+                    } else {
+                        errDetail = "unexpected GitHub response"
+                    }
+                } catch {
+                    errDetail = error.localizedDescription
+                }
             }
-            var req = URLRequest(url: url, timeoutInterval: 15)
-            req.setValue("ViceMac-Updater/\(self.currentVersion)", forHTTPHeaderField: "User-Agent")
-            let result: GHRelease? = (try? self.fetchSync(req)).flatMap { try? JSONDecoder().decode(GHRelease.self, from: $0) }
+            // Fallback avoids GitHub API 60 req/hr unauthenticated rate limits.
+            if found == nil || found?.zipURL.isEmpty == true {
+                if let fb = self.resolveLatestReleaseFallback() {
+                    found = fb
+                }
+            }
             DispatchQueue.main.async {
                 self.isCheckingUpdate = false
-                guard let rel = result else {
+                guard let rel = found else {
                     if !silent {
-                        self.updateStatusText = "Could not check GitHub right now"
+                        let suffix = errDetail.isEmpty ? "" : " (\(errDetail))"
+                        self.updateStatusText = "Could not check GitHub right now\(suffix)"
                         self.statusLine = self.updateStatusText
                     }
                     return
                 }
-                let zip = rel.assets.first { $0.name.lowercased() == "vicemac-macos-arm64.zip" }
-                    ?? rel.assets.first { $0.name.lowercased().hasSuffix(".zip") && $0.name.lowercased().contains("vicemac") }
-                self.latestReleaseTag = rel.tag_name
-                self.latestReleasePageURL = rel.html_url ?? "https://github.com/Dhwaj1108/ViceMac/releases/latest"
-                self.latestAppZipURL = zip?.browser_download_url ?? ""
-                let newer = self.isNewerVersion(rel.tag_name, than: self.currentVersion) && !self.latestAppZipURL.isEmpty
+                self.latestReleaseTag = rel.tag
+                self.latestReleasePageURL = rel.pageURL
+                self.latestAppZipURL = rel.zipURL
+                let newer = self.isNewerVersion(rel.tag, than: self.currentVersion) && !self.latestAppZipURL.isEmpty
                 self.updateAvailable = newer
                 if newer {
-                    self.updateStatusText = "New update \(rel.tag_name) ready to install"
+                    self.updateStatusText = "New update \(rel.tag) ready to install"
                     self.statusLine = self.updateStatusText
                 } else if !silent {
                     self.updateStatusText = "ViceMac.app v\(self.currentVersion) is up to date"
@@ -519,88 +574,223 @@ final class LauncherState: ObservableObject {
     }
 
     func installAppUpdateInPlace() {
-        guard !isUpdatingApp, !latestAppZipURL.isEmpty, let zipURL = URL(string: latestAppZipURL) else {
+        guard !isUpdatingApp else { return }
+        guard !latestAppZipURL.isEmpty, let zipURL = URL(string: latestAppZipURL) else {
             if let u = URL(string: latestReleasePageURL) { NSWorkspace.shared.open(u) }
             return
         }
-        let appURL = Bundle.main.bundleURL
-        guard appURL.pathExtension == "app" else {
-            if let u = URL(string: latestReleasePageURL) { NSWorkspace.shared.open(u) }
-            return
-        }
+        let currentAppURL = Bundle.main.bundleURL.standardizedFileURL
+        let destURL = preferredInstallURL(from: currentAppURL)
+        let destPath = destURL.path
+        let destParent = destURL.deletingLastPathComponent().path
+        let userFallbackPath = "\(NSHomeDirectory())/Applications/ViceMac.app"
+
         isUpdatingApp = true
         updateStatusText = "Downloading ViceMac \(latestReleaseTag)..."
         statusLine = updateStatusText
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
+            let fail: (String) -> Void = { msg in
+                DispatchQueue.main.async {
+                    self.isUpdatingApp = false
+                    self.updateStatusText = msg
+                    self.statusLine = msg
+                }
+            }
             let setMsg: (String) -> Void = { m in
                 DispatchQueue.main.async { self.updateStatusText = m; self.statusLine = m }
             }
-            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("vicemac-selfupdate-\(UUID().uuidString)")
-            try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
-            let zipLocal = tmp.appendingPathComponent("ViceMac.zip")
-            guard let data = try? self.fetchSync(URLRequest(url: zipURL, timeoutInterval: 120)),
-                  (try? data.write(to: zipLocal)) != nil else {
-                try? FileManager.default.removeItem(at: tmp)
-                DispatchQueue.main.async {
-                    self.isUpdatingApp = false
-                    self.updateStatusText = "Download failed — check connection"
-                    self.statusLine = self.updateStatusText
-                }
+            let fm = FileManager.default
+            let tmp = fm.temporaryDirectory.appendingPathComponent("vicemac-selfupdate-\(UUID().uuidString)")
+            do {
+                try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+            } catch {
+                fail("Cannot create temp folder: \(error.localizedDescription)")
                 return
             }
-            setMsg("Extracting \(self.latestReleaseTag)...")
+            let zipLocal = tmp.appendingPathComponent("ViceMac.zip")
+            var req = URLRequest(url: zipURL, timeoutInterval: 120)
+            req.setValue("ViceMac-Updater/\(self.currentVersion)", forHTTPHeaderField: "User-Agent")
+            let data: Data
+            do {
+                let (fetched, _) = try self.fetchSyncChecked(req)
+                data = fetched
+            } catch {
+                try? fm.removeItem(at: tmp)
+                fail("Download failed: \(error.localizedDescription)")
+                return
+            }
+            // Guard against HTML error pages or truncated downloads before touching the installed app.
+            guard data.count > 100_000, data[data.startIndex] == 0x50, data[data.index(after: data.startIndex)] == 0x4B else {
+                try? fm.removeItem(at: tmp)
+                fail("Downloaded file is not a valid ViceMac zip — try Download Manually")
+                return
+            }
+            do {
+                try data.write(to: zipLocal, options: .atomic)
+            } catch {
+                try? fm.removeItem(at: tmp)
+                fail("Could not write update zip: \(error.localizedDescription)")
+                return
+            }
+
+            setMsg("Extracting & verifying \(self.latestReleaseTag)...")
             let unpack = tmp.appendingPathComponent("unpack")
-            try? FileManager.default.createDirectory(at: unpack, withIntermediateDirectories: true)
+            try? fm.createDirectory(at: unpack, withIntermediateDirectories: true)
             let ditto = Process()
             ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
             ditto.arguments = ["-x", "-k", zipLocal.path, unpack.path]
             try? ditto.run(); ditto.waitUntilExit()
             let newApp = unpack.appendingPathComponent("ViceMac.app")
+            let newBin = newApp.appendingPathComponent("Contents/MacOS/ViceMac")
+            let newPlist = newApp.appendingPathComponent("Contents/Info.plist")
             guard ditto.terminationStatus == 0,
-                  FileManager.default.fileExists(atPath: newApp.appendingPathComponent("Contents/MacOS/ViceMac").path) else {
-                try? FileManager.default.removeItem(at: tmp)
-                DispatchQueue.main.async {
-                    self.isUpdatingApp = false
-                    self.updateStatusText = "Archive missing ViceMac.app"
-                    self.statusLine = self.updateStatusText
-                }
+                  fm.fileExists(atPath: newBin.path),
+                  fm.fileExists(atPath: newPlist.path) else {
+                try? fm.removeItem(at: tmp)
+                fail("Archive missing ViceMac.app — try Download Manually")
                 return
             }
-            // Strip quarantine & verify signature before replacing running app
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: newBin.path)
             let xattr = Process()
             xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
             xattr.arguments = ["-cr", newApp.path]
             try? xattr.run(); xattr.waitUntilExit()
 
-            let targetPath = appURL.path
+            let verify = Process()
+            verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            verify.arguments = ["--verify", "--deep", "--strict", newApp.path]
+            try? verify.run(); verify.waitUntilExit()
+            guard verify.terminationStatus == 0 else {
+                try? fm.removeItem(at: tmp)
+                fail("Update signature check failed — aborted safely")
+                return
+            }
+            let plistDict = NSDictionary(contentsOf: newPlist)
+            let newVer = (plistDict?["CFBundleShortVersionString"] as? String) ?? ""
+            guard !newVer.isEmpty else {
+                try? fm.removeItem(at: tmp)
+                fail("Update Info.plist missing version — aborted safely")
+                return
+            }
+
             let pid = ProcessInfo.processInfo.processIdentifier
-            let scriptPath = tmp.appendingPathComponent("swap.sh")
+            let logPath = "\(NSHomeDirectory())/Library/Logs/ViceMac-updater.log"
+            let releaseURL = self.latestReleasePageURL.isEmpty ? "https://github.com/Dhwaj1108/ViceMac/releases/latest" : self.latestReleasePageURL
+            // Place swap helper outside tmp so it can clean up tmp reliably after finishing.
+            let scriptPath = "\(NSHomeDirectory())/Library/Caches/vicemac-swap-\(pid).sh"
+            try? fm.createDirectory(atPath: "\(NSHomeDirectory())/Library/Caches", withIntermediateDirectories: true)
+            try? fm.createDirectory(atPath: "\(NSHomeDirectory())/Library/Logs", withIntermediateDirectories: true)
+
             let swapScript = """
             #!/bin/sh
-            while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
-            BACKUP="\(targetPath).old"
-            rm -rf "$BACKUP"
-            if mv "\(targetPath)" "$BACKUP" 2>/dev/null; then
-              if mv "\(newApp.path)" "\(targetPath)" 2>/dev/null; then
-                rm -rf "$BACKUP"
-              else
-                mv "$BACKUP" "\(targetPath)" 2>/dev/null || true
+            set -u
+            PID=\(pid)
+            SRC=\(self.sq(newApp.path))
+            DEST=\(self.sq(destPath))
+            DEST_DIR=\(self.sq(destParent))
+            USER_FALLBACK=\(self.sq(userFallbackPath))
+            TMP_DIR=\(self.sq(tmp.path))
+            LOG=\(self.sq(logPath))
+            REL_URL=\(self.sq(releaseURL))
+            EXPECT_VER=\(self.sq(newVer))
+            SELF=\(self.sq(scriptPath))
+
+            exec >>"$LOG" 2>&1
+            echo "=== ViceMac self-update $(date) -> $EXPECT_VER ==="
+            echo "SRC=$SRC DEST=$DEST"
+
+            n=0
+            while kill -0 "$PID" 2>/dev/null && [ "$n" -lt 75 ]; do
+              sleep 0.2
+              n=$((n + 1))
+            done
+
+            install_to() {
+              _dst="$1"
+              _dir="$(dirname "$_dst")"
+              mkdir -p "$_dir" || return 1
+              _stage="$_dir/.ViceMac-updating-$$.app"
+              _bak="$_dir/.ViceMac-backup-$$.app"
+              rm -rf "$_stage" "$_bak" 2>/dev/null || true
+              # Use ditto so copying works across filesystems (e.g. /tmp -> /Applications or external volume).
+              if ! /usr/bin/ditto "$SRC" "$_stage"; then
+                rm -rf "$_stage" 2>/dev/null || true
+                return 1
+              fi
+              chmod +x "$_stage/Contents/MacOS/ViceMac" 2>/dev/null || true
+              /usr/bin/xattr -cr "$_stage" 2>/dev/null || true
+              if [ -e "$_dst" ]; then
+                if ! mv "$_dst" "$_bak"; then
+                  rm -rf "$_stage" 2>/dev/null || true
+                  return 1
+                fi
+              fi
+              if ! mv "$_stage" "$_dst"; then
+                [ -e "$_bak" ] && mv "$_bak" "$_dst" 2>/dev/null || true
+                rm -rf "$_stage" 2>/dev/null || true
+                return 1
+              fi
+              rm -rf "$_bak" 2>/dev/null || true
+              /usr/bin/xattr -dr com.apple.quarantine "$_dst" 2>/dev/null || true
+              return 0
+            }
+
+            FINAL=""
+            if install_to "$DEST"; then
+              FINAL="$DEST"
+            else
+              echo "Direct install to $DEST failed; requesting admin privileges..."
+              _q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+              _cmd="mkdir -p $(_q "$DEST_DIR") && rm -rf $(_q "$DEST_DIR/.ViceMac-new.app") $(_q "$DEST_DIR/.ViceMac-old.app") && /usr/bin/ditto $(_q "$SRC") $(_q "$DEST_DIR/.ViceMac-new.app") && chmod +x $(_q "$DEST_DIR/.ViceMac-new.app/Contents/MacOS/ViceMac") && ([ ! -e $(_q "$DEST") ] || mv $(_q "$DEST") $(_q "$DEST_DIR/.ViceMac-old.app")) && mv $(_q "$DEST_DIR/.ViceMac-new.app") $(_q "$DEST") && rm -rf $(_q "$DEST_DIR/.ViceMac-old.app") && /usr/bin/xattr -cr $(_q "$DEST")"
+              _osa_cmd="$(printf '%s' "$_cmd" | sed 's/\\\\/\\\\\\\\/g; s/"/\\\\"/g')"
+              if /usr/bin/osascript -e "do shell script \\"$_osa_cmd\\" with administrator privileges"; then
+                FINAL="$DEST"
+              elif install_to "$USER_FALLBACK"; then
+                echo "Fell back to $USER_FALLBACK"
+                FINAL="$USER_FALLBACK"
               fi
             fi
-            xattr -cr "\(targetPath)" 2>/dev/null || true
-            open "\(targetPath)"
-            rm -rf "\(tmp.path)"
-            """
-            try? swapScript.write(to: scriptPath, atomically: true, encoding: .utf8)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptPath.path)
 
-            setMsg("Installing \(self.latestReleaseTag) & restarting...")
+            if [ -n "$FINAL" ]; then
+              GOT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$FINAL/Contents/Info.plist" 2>/dev/null || true)"
+              echo "Installed $FINAL version=$GOT (expected $EXPECT_VER)"
+              if [ "$GOT" = "$EXPECT_VER" ]; then
+                rm -rf "$TMP_DIR" "$SELF"
+                /usr/bin/open -n "$FINAL"
+                exit 0
+              fi
+            fi
+
+            echo "Update failed — alerting user."
+            /usr/bin/osascript -e "display alert \\"ViceMac Update Failed\\" message \\"Could not replace ViceMac.app automatically (check permissions in System Settings -> Privacy & Security -> App Management). Log: $LOG\\" as critical" 2>/dev/null || true
+            /usr/bin/open "$REL_URL" 2>/dev/null || true
+            rm -rf "$TMP_DIR" "$SELF"
+            exit 1
+            """
+            do {
+                try swapScript.write(toFile: scriptPath, atomically: true, encoding: .utf8)
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptPath)
+            } catch {
+                try? fm.removeItem(at: tmp)
+                fail("Could not prepare installer: \(error.localizedDescription)")
+                return
+            }
+
+            let targetNote = (destPath == currentAppURL.path) ? "" : " to \(destURL.deletingLastPathComponent().lastPathComponent)"
+            setMsg("Installing \(self.latestReleaseTag)\(targetNote) & restarting...")
             let helper = Process()
             helper.executableURL = URL(fileURLWithPath: "/bin/sh")
-            helper.arguments = [scriptPath.path]
-            try? helper.run()
+            helper.arguments = [scriptPath]
+            do {
+                try helper.run()
+            } catch {
+                try? fm.removeItem(at: tmp)
+                try? fm.removeItem(atPath: scriptPath)
+                fail("Could not start updater: \(error.localizedDescription)")
+                return
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 NSApplication.shared.terminate(nil)
             }
@@ -919,16 +1109,28 @@ final class LauncherState: ObservableObject {
         }
     }
 
-    private func fetchSync(_ req: URLRequest) throws -> Data {
+    private func fetchSyncChecked(_ req: URLRequest) throws -> (Data, HTTPURLResponse) {
         let sem = DispatchSemaphore(value: 0)
         var outData: Data?
+        var outResp: HTTPURLResponse?
         var outErr: Error?
-        URLSession.shared.dataTask(with: req) { d, _, e in
-            outData = d; outErr = e; sem.signal()
+        URLSession.shared.dataTask(with: req) { d, r, e in
+            outData = d; outResp = r as? HTTPURLResponse; outErr = e; sem.signal()
         }.resume()
         sem.wait()
         if let e = outErr { throw e }
-        return outData ?? Data()
+        guard let resp = outResp else {
+            throw NSError(domain: "ViceMacUpdater", code: -1, userInfo: [NSLocalizedDescriptionKey: "no HTTP response"])
+        }
+        guard (200...299).contains(resp.statusCode) else {
+            throw NSError(domain: "ViceMacUpdater", code: resp.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(resp.statusCode)"])
+        }
+        return (outData ?? Data(), resp)
+    }
+
+    private func fetchSync(_ req: URLRequest) throws -> Data {
+        let (data, _) = try fetchSyncChecked(req)
+        return data
     }
 
     private func installFromExtractedFolder(_ root: URL) {
@@ -1668,6 +1870,17 @@ struct ContentView: View {
                 .font(.system(size: 12.5, weight: .bold))
                 .foregroundColor(.black)
             Spacer()
+            Button {
+                if let u = URL(string: state.latestReleasePageURL) { NSWorkspace.shared.open(u) }
+            } label: {
+                Text("Release Notes")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(.black.opacity(0.85))
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Color.white.opacity(0.35))
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
             Button {
                 state.installAppUpdateInPlace()
             } label: {

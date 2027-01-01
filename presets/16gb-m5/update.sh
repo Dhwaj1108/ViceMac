@@ -38,9 +38,17 @@ if [ -x "$WINE_ARM64/bin/wine" ]; then
     echo "[ViceMac] Rebuilding ARM64EC ViceMac executable (may take a few minutes)..."
     (
       cd "$REPO"
-      env -u SDKROOT -u CPATH PATH="$HOME/.cargo/bin:$LLVM_MINGW/bin:$HOME/homebrew/bin:$PATH" \
+      _dxc_env=()
+      _dxc_lib="$REPO/target/wine-cx/lib/external/D3DMetal.framework/Versions/A/Resources/libdxcompiler.dylib"
+      if [ -f "$REPO/target/dxc-d3dmetal" ] && [ -f "$_dxc_lib" ]; then
+        _dxc_real="$(cd "$(dirname "$_dxc_lib")" && pwd -P)/libdxcompiler.dylib"
+        _dxc_env=(DXC_LIB="$_dxc_real" WINMAC_HELPER_DXC="$REPO/target/dxc-d3dmetal")
+      fi
+      env -u SDKROOT -u CPATH "${_dxc_env[@]}" \
+        PATH="$HOME/.cargo/bin:$LLVM_MINGW/bin:$HOME/homebrew/bin:$PATH" \
         WINMAC_LLVM_MINGW="$LLVM_MINGW" \
         AR_arm64ec_pc_windows_msvc="$LLVM_MINGW/bin/llvm-ar" \
+        CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" \
         cargo build --release -p winmac --target arm64ec-pc-windows-msvc
     )
   else
@@ -66,4 +74,13 @@ else
   echo "[ViceMac] For the best FPS, install GPTK 4.0 beta 4 and run ./tools/macos/setup-arm64.sh."
   echo "[ViceMac] Until then, launch with the Rosetta fallback (2x FG default):"
   echo "  ./presets/16gb-m5/launch-16gb.sh"
+fi
+
+if [ -f "$REPO/tools/macos/vicemac-app/build.sh" ]; then
+  for _app in "$HOME/Applications/ViceMac.app" "/Applications/ViceMac.app"; do
+    if [ -d "$_app" ] && [ -w "$(dirname "$_app")" ]; then
+      echo "[ViceMac] Rebuilding $_app ..."
+      sh "$REPO/tools/macos/vicemac-app/build.sh" "$_app" && xattr -dr com.apple.quarantine "$_app" 2>/dev/null || true
+    fi
+  done
 fi

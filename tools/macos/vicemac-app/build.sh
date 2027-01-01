@@ -68,7 +68,7 @@ cat > "$OUT_APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.27</string>
+  <string>0.1.28</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>LSMinimumSystemVersion</key>
@@ -94,5 +94,6 @@ swiftc -O -parse-as-library \
   "$SCRIPT_DIR/ViceMacApp.swift" \
   -o "$OUT_APP/Contents/MacOS/ViceMac"
 
-codesign --force --sign - "$OUT_APP" >/dev/null 2>&1 || true
+chmod +x "$OUT_APP/Contents/MacOS/ViceMac"
+codesign --force --deep --sign - "$OUT_APP" >/dev/null 2>&1 || true
 echo "[ok] Built $OUT_APP"
