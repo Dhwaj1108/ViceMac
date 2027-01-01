@@ -111,14 +111,11 @@ fn from_win32(error: &std::io::Error) -> HRESULT {
 
 type Factory = *const Object;
 
-/// Opens `path` for reading; the file object owns the handle.
-extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out: Out) -> HRESULT {
+/// Opens a file of the title's (`path` ends with a NUL) to read it.
+fn open_to_read(path: *const u16) -> std::io::Result<std::fs::File> {
     const GENERIC_READ: u32 = 0x8000_0000;
     const FILE_SHARE_READ: u32 = 1;
     const OPEN_EXISTING: u32 = 3;
-    if path.is_null() {
-        return E_INVALIDARG;
-    }
     // Goes through `files`, so paths on our virtual drives work too.
     let handle = super::files::CreateFileW(
         path,
@@ -129,19 +126,32 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         0,
         std::ptr::null_mut(),
     );
+    if handle as isize == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: a handle we just opened and nobody else owns.
+    Ok(unsafe { std::fs::File::from_raw_handle(handle) })
+}
+
+/// Opens `path` for reading; the file object owns the handle.
+extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out: Out) -> HRESULT {
+    if path.is_null() {
+        return E_INVALIDARG;
+    }
+    let opened = open_to_read(path);
     // SAFETY: the title passes a NUL-terminated path.
     let name = unsafe {
         let len = (0..).take_while(|&i| *path.add(i) != 0).count();
         String::from_utf16_lossy(std::slice::from_raw_parts(path, len))
     };
-    if handle as isize == -1 {
-        let error = std::io::Error::last_os_error();
-        tracing::warn!(path = name, %error, "dstorage: opening a file failed");
-        return from_win32(&error);
-    }
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::warn!(path = name, %error, "dstorage: opening a file failed");
+            return from_win32(&error);
+        }
+    };
     tracing::info!(path = name, iid = iid_text(iid), "dstorage: file opened");
-    // SAFETY: a handle we just opened and nobody else owns.
-    let file = unsafe { std::fs::File::from_raw_handle(handle) };
     let cache_id = if super::dscache::any_on() || super::dsstore::on() {
         super::dscache::FileId::from_file(&name, &file)
     } else {
@@ -312,6 +322,10 @@ struct File {
     /// serialize on the kernel's per-handle `FILE_OBJECT` lock.
     slots: OnceLock<Box<[OnceLock<Option<std::fs::File>>]>>,
     no_readers: AtomicBool,
+    /// Same file opened anew under its name after a failed read (`read_again`).
+    anew: Mutex<Option<Arc<std::fs::File>>>,
+    /// Lock-free gate: stays false until a retry opens a fresh handle.
+    renewed: AtomicBool,
 }
 
 impl File {
@@ -322,6 +336,30 @@ impl File {
             cache_id,
             slots: OnceLock::new(),
             no_readers: AtomicBool::new(false),
+            anew: Mutex::new(None),
+            renewed: AtomicBool::new(false),
+        }
+    }
+
+    fn newer(&self) -> Option<Arc<std::fs::File>> {
+        self.renewed
+            .load(Ordering::Acquire)
+            .then(|| self.anew.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            .flatten()
+    }
+
+    fn renew(&self) {
+        let path: Vec<u16> = self.path.encode_utf16().chain([0]).collect();
+        if let Ok(file) = open_to_read(path.as_ptr()) {
+            *self.anew.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(file));
+            self.renewed.store(true, Ordering::Release);
+        }
+    }
+
+    fn read_all(&self, out: &mut [u8], offset: u64) -> Result<(), HRESULT> {
+        match self.newer() {
+            Some(file) => read_all(&file, out, offset),
+            None => read_all(self.reader(), out, offset),
         }
     }
 
@@ -2097,24 +2135,78 @@ fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
         return Ok(());
     }
     // SAFETY: a file object we created; the title keeps it open.
-    let file = unsafe { &*request.source.cast::<Instance<File>>() }
-        .state
-        .reader();
+    let file = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
     let _wait = winmac_gpu::stall::scope(winmac_gpu::stall::Wait::FileRead);
     let started = std::time::Instant::now();
-    let mut done = 0;
-    let result = loop {
-        if done == out.len() {
-            break Ok(());
-        }
-        match file.seek_read(&mut out[done..], request.offset + done as u64) {
-            Ok(0) => break Err(END_OF_FILE),
-            Ok(n) => done += n,
-            Err(error) => break Err(from_win32(&error)),
-        }
+    let result = match file.read_all(out, request.offset) {
+        Err(hr) if hr != END_OF_FILE => read_again(file, out, request.offset, hr),
+        done => done,
     };
     READING.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     result
+}
+
+fn read_all(file: &std::fs::File, out: &mut [u8], offset: u64) -> Result<(), HRESULT> {
+    let mut done = 0;
+    while done < out.len() {
+        match file.seek_read(&mut out[done..], offset + done as u64) {
+            Ok(0) => return Err(END_OF_FILE),
+            Ok(n) => done += n,
+            Err(error) => return Err(from_win32(&error)),
+        }
+    }
+    Ok(())
+}
+
+static SAVED: AtomicU64 = AtomicU64::new(0);
+static LOST: AtomicU64 = AtomicU64::new(0);
+static GONE: AtomicBool = AtomicBool::new(false);
+
+/// Retries a failed DirectStorage read up to 6 times within ~1.8 s, reopening
+/// the file from the second retry onward (helps external SSDs and transient
+/// memory/handle failures). Adapted from dartersfloss/hayt b9f6f74e and
+/// TheHandsomeShr3k/HybridMac c3e6b94 (GPL-3.0-or-later; see NOTICE).
+#[cold]
+fn read_again(file: &File, out: &mut [u8], offset: u64, hr: HRESULT) -> Result<(), HRESULT> {
+    const WAITS: [u64; 6] = [0, 5, 50, 200, 500, 1000];
+    let started = std::time::Instant::now();
+    let mut last = hr;
+    for (n, wait) in WAITS.into_iter().enumerate() {
+        if n > 1 && GONE.load(Ordering::Relaxed) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        if n > 0 {
+            file.renew();
+        }
+        match file.read_all(out, offset) {
+            Ok(()) => {
+                GONE.store(false, Ordering::Relaxed);
+                let saved = SAVED.fetch_add(1, Ordering::Relaxed) + 1;
+                if saved <= 20 || saved.is_multiple_of(1000) {
+                    tracing::warn!(
+                        path = file.path,
+                        offset,
+                        hr = format_args!("{:#010x}", hr as u32),
+                        tries = n + 2,
+                        after_ms = started.elapsed().as_millis() as u64,
+                        saved,
+                        "dstorage: read failed transiently and succeeded on retry"
+                    );
+                }
+                return Ok(());
+            }
+            Err(END_OF_FILE) => return Err(END_OF_FILE),
+            Err(hr) => last = hr,
+        }
+    }
+    GONE.store(true, Ordering::Relaxed);
+    let lost = LOST.fetch_add(1, Ordering::Relaxed) + 1;
+    if lost <= 20 || lost.is_multiple_of(1000) {
+        let error = std::io::Error::from_raw_os_error((last as u32 & 0xffff) as i32);
+        tracing::warn!(path = file.path, offset, %error, lost, "dstorage: file can no longer be read");
+    }
+    Err(last)
 }
 
 /// Runs `fill` on the destination's first `len` bytes; `fill` returns how
@@ -2820,6 +2912,49 @@ mod tests {
         void(queue, 0x10); // Release
         std::fs::write(&path, b"closed").expect("the file is closed with its queue");
         void(array, 0x10);
+    }
+
+    #[test]
+    fn a_read_that_fails_is_tried_again_with_the_file_opened_anew() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_READ_ATTRIBUTES: u32 = 0x80;
+        let contents = pattern(4096);
+        let dir = tempfile::tempdir().unwrap();
+        let broken = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, &contents).unwrap();
+            let handle = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(&path).unwrap();
+            let file = File::new(handle, path.to_str().unwrap().into(), None);
+            file.no_readers.store(true, Ordering::Relaxed);
+            file
+        };
+        let read = |file: &File, offset: usize| {
+            let mut out = vec![0u8; 100];
+            let started = Instant::now();
+            let result = match file.read_all(&mut out, offset as u64) {
+                Err(hr) if hr != END_OF_FILE => read_again(file, &mut out, offset as u64, hr),
+                done => done,
+            };
+            assert!(result.is_err() || out == contents[offset..offset + 100]);
+            (result, started.elapsed())
+        };
+        let file = broken("data.bin");
+        let saved = SAVED.load(Ordering::Relaxed);
+        assert_eq!(read(&file, 7).0, Ok(()));
+        assert_eq!(read(&file, 1000).0, Ok(()));
+        assert_eq!(SAVED.load(Ordering::Relaxed), saved + 1, "second read uses renewed handle");
+        assert_eq!(read(&file, 4090).0, Err(END_OF_FILE), "EOF returns immediately");
+
+        let file = broken("gone.bin");
+        let (path, away) = (dir.path().join("gone.bin"), dir.path().join("away.bin"));
+        std::fs::rename(&path, &away).unwrap();
+        let (result, took) = read(&file, 0);
+        assert!(result.is_err_and(|hr| hr != END_OF_FILE) && took > Duration::from_millis(1700), "{result:?} after {took:?}");
+        let (result, took) = read(&file, 0);
+        assert!(result.is_err_and(|hr| hr != END_OF_FILE) && took < Duration::from_millis(700), "{result:?} after {took:?}");
+        std::fs::rename(&away, &path).unwrap();
+        assert_eq!(read(&file, 0).0, Ok(()));
+        assert!(!GONE.load(Ordering::Relaxed));
     }
 
     /// Lanes without workers: what `start` picks, and when statuses land.

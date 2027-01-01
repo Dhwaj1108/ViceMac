@@ -135,6 +135,9 @@ https://github.com/dartersfloss/hayt
 - crates/winmac-shader/src/emit/bitcode/own_reads.rs and
   crates/winmac-gpu/src/metal/light_volume.txt: opt-in WINMAC_NOFENCE pre-write UAV
   read-only texture pass (adapted from hayt #164).
+- crates/winmac-hle/src/modules/dstorage.rs: retry failed DirectStorage reads up to
+  6 times within 1.8 s with file reopen (adapted from hayt b9f6f74e, originally
+  from HybridMac c3e6b94).
 
 ----------------------------------------------------------------------
 TheHandsomeShr3k/HybridMac (GPL-3.0-or-later)
@@ -142,3 +145,5 @@ https://github.com/TheHandsomeShr3k/HybridMac
 
 - tools/macos/vicemac-app/ViceMacApp.swift: pre-launch low-memory check and
   graceful app-quit confirmation sheet (adapted from HybridMac 974da29a / 8dad4d74).
+- crates/winmac-hle/src/modules/dstorage.rs: DirectStorage read retry design
+  (adapted from HybridMac c3e6b94 via hayt b9f6f74e).

@@ -6,7 +6,16 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
-LLVM_MINGW="${WINMAC_LLVM_MINGW:-$HOME/Dev/llvm-mingw}"
+LLVM_MINGW="${WINMAC_LLVM_MINGW:-}"
+if [ -z "$LLVM_MINGW" ]; then
+  for _cand in "$REPO/target/llvm-mingw" "$HOME/Library/Caches/winmac-macos-arm64/target/llvm-mingw" "$HOME/Dev/llvm-mingw"; do
+    if [ -x "$_cand/bin/llvm-ar" ]; then
+      LLVM_MINGW="$_cand"
+      break
+    fi
+  done
+  LLVM_MINGW="${LLVM_MINGW:-$REPO/target/llvm-mingw}"
+fi
 WINE_ARM64="${WINMAC_WINE_ARM64_DIR:-$HOME/Library/Caches/winmac-macos-arm64/target/wine-arm64}"
 MODS_DIR="${WINMAC_MODS_DIR:-$HOME/Games/GTAVI_Mods}"
 

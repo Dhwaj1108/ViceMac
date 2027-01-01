@@ -54,24 +54,31 @@ struct LaunchPreset: Identifiable, Hashable {
     let badge: String
     let subtitle: String
     let fgFlag: String
-    let upscaler: String
-    let mipDrop: String
-    let drawScale: String
+    let upscaler: String      // "" = auto chip-tier tuned by launcher
+    let mipDrop: String       // "" = auto chip-tier tuned by launcher
+    let drawScale: String     // "" = auto chip-tier tuned by launcher
     let shadowLift: String
+    var console: String = ""  // "" = series-s default, "series-x" for Series X 1080p
+    var output: String = ""   // e.g. "1920x1080"
+    var upscalerBackend: String = "" // e.g. "metalfx"
 }
 
 let allPresets: [LaunchPreset] = [
-    LaunchPreset(id: "balanced", title: "Balanced Daily", badge: "2x FG",
-                 subtitle: "54% -> 1080p • Full Mips • Draw 0.65 • Snappy & Sharp",
-                 fgFlag: "--fg2", upscaler: "54%", mipDrop: "0", drawScale: "0.65", shadowLift: "0.85"),
+    LaunchPreset(id: "balanced", title: "Balanced Daily (Auto)", badge: "2x FG",
+                 subtitle: "Auto-tunes for M1/M2, Air & M5 • Cool & Smooth • 2x FG",
+                 fgFlag: "--fg2", upscaler: "", mipDrop: "", drawScale: "", shadowLift: "0.85"),
+    LaunchPreset(id: "seriesx1080", title: "Series X 1080p", badge: "QUALITY",
+                 subtitle: "Higher detail & draw • 1080p MetalFX • 2x FG (~28 base on M5)",
+                 fgFlag: "--fg2", upscaler: "", mipDrop: "0", drawScale: "0.65", shadowLift: "0.85",
+                 console: "series-x", output: "1920x1080", upscalerBackend: "metalfx"),
     LaunchPreset(id: "quality", title: "Max Quality Native", badge: "NATIVE",
                  subtitle: "58% -> 1080p • Full Mips • Draw 0.70 • Zero FG Artifacts",
                  fgFlag: "--no-fg", upscaler: "58%", mipDrop: "0", drawScale: "0.70", shadowLift: "0.85"),
     LaunchPreset(id: "showcase", title: "120 FG Showcase", badge: "4x FG",
                  subtitle: "50% -> 1080p • Full Mips • Draw 0.65 • Smooth Reels/SS",
                  fgFlag: "--fg4", upscaler: "50%", mipDrop: "0", drawScale: "0.65", shadowLift: "0.85"),
-    LaunchPreset(id: "latency", title: "Low Latency", badge: "FAST",
-                 subtitle: "50% -> 1080p • MIP Drop 1 • Draw 0.50 • Lowest Delay",
+    LaunchPreset(id: "latency", title: "Low Latency (M1/Air)", badge: "FAST",
+                 subtitle: "50% -> 1080p • MIP Drop 1 • Draw 0.50 • Lowest Delay & Heat",
                  fgFlag: "--no-fg", upscaler: "50%", mipDrop: "1", drawScale: "0.50", shadowLift: "0.85"),
 ]
 
@@ -141,7 +148,8 @@ final class LauncherState: ObservableObject {
     @Published var brewReady: Bool = false
 
     // In-app self-updater (GitHub Releases)
-    @Published var currentVersion: String = "0.1.25"
+    @Published var currentVersion: String = "0.1.26"
+    @Published var autoProfileLabel: String = "Auto-Detecting Chip…"
     @Published var latestReleaseTag: String = ""
     @Published var latestAppZipURL: String = ""
     @Published var latestReleasePageURL: String = ""
@@ -252,6 +260,19 @@ final class LauncherState: ObservableObject {
 
     func openBrewSite() {
         if let url = URL(string: "https://brew.sh") { NSWorkspace.shared.open(url) }
+    }
+
+    private func findMingwDir() -> String? {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        var cands = [
+            "\(home)/Library/Caches/winmac-macos-arm64/target/llvm-mingw",
+            "\(home)/Dev/llvm-mingw",
+        ]
+        if !repoPath.isEmpty {
+            cands.insert("\(repoPath)/target/llvm-mingw", at: 0)
+        }
+        return cands.first { fm.isExecutableFile(atPath: "\($0)/bin/llvm-ar") }
     }
 
     private func findMingwCXX() -> String? {
@@ -714,8 +735,20 @@ final class LauncherState: ObservableObject {
             var snap = TelemetrySnapshot()
             let cpu = self.runShell("sysctl -n machdep.cpu.brand_string")
             snap.chip = cpu.isEmpty ? "Apple Silicon" : cpu
+            let modelName = self.runShell("system_profiler SPHardwareDataType 2>/dev/null | awk -F': ' '/Model Name/ {print $2; exit}'")
             let memBytes = ProcessInfo.processInfo.physicalMemory
-            snap.ramGB = String(format: "%.0f GB", Double(memBytes) / 1_073_741_824.0)
+            let memGB = Int(Double(memBytes) / 1_073_741_824.0)
+            snap.ramGB = "\(memGB) GB"
+            let profileText: String
+            if snap.chip.contains("M1") || snap.chip.contains("M2") {
+                profileText = "M1/M2 Smooth (50% • Draw 0.50 • MIP Drop 1 • 60 cap)"
+            } else if modelName.contains("Air") && memGB <= 18 {
+                profileText = "MacBook Air Cool Sustained (50% • Draw 0.55 • 60 cap)"
+            } else if memGB >= 24 {
+                profileText = "24+ GB High Headroom (9.0 GB budget)"
+            } else {
+                profileText = "Active-Cooled 16 GB (54% • Draw 0.65 • Full Mips)"
+            }
             let swapOut = self.runShell("sysctl -n vm.swapusage | awk '{for(i=1;i<=NF;i++) if($i==\"used\") print $(i+2)}'")
             snap.swapMiB = swapOut.isEmpty ? "0 MiB" : swapOut
             switch ProcessInfo.processInfo.thermalState {
@@ -756,7 +789,10 @@ final class LauncherState: ObservableObject {
                 return ModEntry(id: id, name: name, path: p, present: ok, shaShort: ok ? self.shortSHA256(p) : "missing")
             }
             snap.allModsReady = snap.mods.allSatisfy(\.present) && snap.storageHookSafe
-            DispatchQueue.main.async { self.telemetry = snap }
+            DispatchQueue.main.async {
+                self.telemetry = snap
+                self.autoProfileLabel = profileText
+            }
         }
     }
 
@@ -1086,9 +1122,24 @@ final class LauncherState: ObservableObject {
         }
         let shouldUseMods = useMods && telemetry.mods.allSatisfy(\.present)
         if !useRosettaFallback && useMods && !shouldUseMods {
-            activeTab = "Mods"
-            statusLine = "Mods missing — click Install Official Kerosene first, or toggle Load Mods off"
-            return
+            // Try compiling xinput1_4.dll automatically if Kerosene + ViceHook are present.
+            let othersReady = telemetry.mods.filter { $0.id != "xinput1_4" }.allSatisfy(\.present)
+            if othersReady {
+                let (ok, msg) = buildXinputProxyIfMissing(force: false)
+                refreshTelemetry()
+                if !ok {
+                    activeTab = "Mods"
+                    statusLine = msg
+                    return
+                }
+            } else {
+                activeTab = "Mods"
+                statusLine = "Mods missing — click Install Official Kerosene first, or toggle Load Mods off"
+                return
+            }
+        }
+        if !hasShadersRpf {
+            statusLine = "Warning: shaders.rpf not found beside exe — verifying launch anyway"
         }
         if let warn = detectMemoryWarning() {
             memoryWarning = warn
@@ -1146,16 +1197,22 @@ final class LauncherState: ObservableObject {
             }
             let p = selectedPreset
             let shouldUseMods = useMods && telemetry.mods.allSatisfy(\.present)
-            var args = [rosettaScript]
-            if shouldUseMods { args.append("--mods") }
-            let envParts = [
+            var args = [rosettaScript, shouldUseMods ? "--mods" : "--no-mods", p.fgFlag]
+            if skipIntro { args.append("--skip-intro") }
+            var envParts = [
                 "WINMAC_GAME_EXE='\(gameExePath)'",
                 "WINMAC_MODS_DIR='\(modsPath)'",
-                "WINMAC_DRAW_SCALE='\(p.drawScale)'",
                 "WINMAC_AMBIENT_FLOOR='\(p.shadowLift)'",
             ]
+            if !p.drawScale.isEmpty { envParts.append("WINMAC_DRAW_SCALE='\(p.drawScale)'") }
+            if !p.upscaler.isEmpty { envParts.append("WINMAC_UPSCALER_MODE='\(p.upscaler)'") }
+            if !p.mipDrop.isEmpty { envParts.append("WINMAC_METAL_TEX_MIP_DROP='\(p.mipDrop)'") }
+            if !p.console.isEmpty { envParts.append("WINMAC_CONSOLE='\(p.console)'") }
+            if !p.output.isEmpty { envParts.append("WINMAC_OUTPUT='\(p.output)'") }
+            if !p.upscalerBackend.isEmpty { envParts.append("WINMAC_UPSCALER='\(p.upscalerBackend)'") }
+            if let mingw = findMingwDir() { envParts.append("WINMAC_LLVM_MINGW='\(mingw)'") }
             runInTerminal("\(envParts.joined(separator: " ")) \(args.map { "'\($0)'" }.joined(separator: " "))",
-                          status: "Launching \(p.title) via Rosetta fallback...")
+                          status: "Launching \(p.title) via Rosetta fallback (first launch warms shaders)...")
             return
         }
         if !arm64WineReady {
@@ -1163,7 +1220,7 @@ final class LauncherState: ObservableObject {
             return
         }
         let p = selectedPreset
-        let shouldUseMods = useMods && telemetry.mods.allSatisfy(\.present)
+        let shouldUseMods = useMods && (telemetry.mods.allSatisfy(\.present) || FileManager.default.fileExists(atPath: "\(modsPath)/bin/xinput1_4.dll"))
         if useMods && !shouldUseMods {
             activeTab = "Mods"
             statusLine = "Mods missing — click Install Official Kerosene first, or toggle Load Mods off"
@@ -1175,11 +1232,15 @@ final class LauncherState: ObservableObject {
             "WINMAC_GAME_DIR='\(gameDirPath)'",
             "WINMAC_GAME_EXE='\(gameExePath)'",
             "WINMAC_MODS_DIR='\(modsPath)'",
-            "WINMAC_UPSCALER_MODE='\(p.upscaler)'",
-            "WINMAC_METAL_TEX_MIP_DROP='\(p.mipDrop)'",
-            "WINMAC_DRAW_SCALE='\(p.drawScale)'",
             "WINMAC_AMBIENT_FLOOR='\(p.shadowLift)'",
         ]
+        if !p.upscaler.isEmpty { envParts.append("WINMAC_UPSCALER_MODE='\(p.upscaler)'") }
+        if !p.mipDrop.isEmpty { envParts.append("WINMAC_METAL_TEX_MIP_DROP='\(p.mipDrop)'") }
+        if !p.drawScale.isEmpty { envParts.append("WINMAC_DRAW_SCALE='\(p.drawScale)'") }
+        if !p.console.isEmpty { envParts.append("WINMAC_CONSOLE='\(p.console)'") }
+        if !p.output.isEmpty { envParts.append("WINMAC_OUTPUT='\(p.output)'") }
+        if !p.upscalerBackend.isEmpty { envParts.append("WINMAC_UPSCALER='\(p.upscalerBackend)'") }
+        if let mingw = findMingwDir() { envParts.append("WINMAC_LLVM_MINGW='\(mingw)'") }
         if !repoPath.isEmpty { envParts.insert("WINMAC_REPO='\(repoPath)'", at: 0) }
         let shellCmd = "\(envParts.joined(separator: " ")) \(args.map { "'\($0)'" }.joined(separator: " "))"
         let script = "tell application \"Terminal\" to do script \"\(shellCmd.replacingOccurrences(of: "\"", with: "\\\""))\""
@@ -1187,7 +1248,7 @@ final class LauncherState: ObservableObject {
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         proc.arguments = ["-e", script, "-e", "tell application \"Terminal\" to activate"]
         try? proc.run()
-        statusLine = "Launching \(p.title) (\(p.badge))..."
+        statusLine = "Launching \(p.title) (\(p.badge)) — first launch warms shaders (2–6 min)..."
     }
 
     func runUpdate() {
@@ -1662,7 +1723,13 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 14) {
             gameLocationCard
             runtimeLocationCard
-            Text("Performance Presets").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+            HStack {
+                Text("Performance Presets").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+                Spacer()
+                Text("Auto Profile: \(state.autoProfileLabel)")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundColor(state.theme.accentB.opacity(0.95))
+            }
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                 ForEach(allPresets) { preset in
                     let active = state.selectedPreset.id == preset.id
@@ -1714,6 +1781,18 @@ struct ContentView: View {
             .padding(12)
             .background(state.theme.cardBg)
             .clipShape(RoundedRectangle(cornerRadius: 10))
+
+            HStack(spacing: 10) {
+                Image(systemName: "flame.fill").font(.system(size: 14)).foregroundColor(state.theme.accentB)
+                Text("First launch warms up GPU shader pipelines (2–6 min, black screen / fps=0 at first is normal). Keep Terminal open — later launches start fast! Auto-tunes for M1/M2, Air & M5.")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.75))
+                Spacer()
+            }
+            .padding(10)
+            .background(state.theme.accentB.opacity(0.08))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(state.theme.accentB.opacity(0.28), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
 
             HStack(spacing: 12) {
                 Button {

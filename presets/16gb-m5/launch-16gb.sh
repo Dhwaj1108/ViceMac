@@ -17,8 +17,53 @@ REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
 GAME_EXE="${WINMAC_GAME_EXE:-$HOME/Games/GTAVI/game_scarlett_master.exe}"
 
 # Override WinMac v0.1.19's hardcoded /opt/homebrew llvm-ar path on llvm-mingw setups
-if [ ! -x /opt/homebrew/opt/llvm/bin/llvm-ar ] && [ -x "$HOME/Dev/llvm-mingw/bin/llvm-ar" ]; then
-  export AR_x86_64_pc_windows_gnullvm="${AR_x86_64_pc_windows_gnullvm:-$HOME/Dev/llvm-mingw/bin/llvm-ar}"
+if [ ! -x /opt/homebrew/opt/llvm/bin/llvm-ar ]; then
+  for _cand in "$REPO/target/llvm-mingw" "$HOME/Library/Caches/winmac-macos-arm64/target/llvm-mingw" "$HOME/Dev/llvm-mingw"; do
+    if [ -x "$_cand/bin/llvm-ar" ]; then
+      export AR_x86_64_pc_windows_gnullvm="${AR_x86_64_pc_windows_gnullvm:-$_cand/bin/llvm-ar}"
+      break
+    fi
+  done
+fi
+
+# Validate game executable before invoking play-logged.sh
+if [ ! -f "$GAME_EXE" ]; then
+  echo "[ViceMac Rosetta] Error: game executable not found at $GAME_EXE" >&2
+  echo "[ViceMac Rosetta] Tip: Select your game folder in ViceMac.app (Setup -> Step 4) or set WINMAC_GAME_EXE." >&2
+  exit 1
+fi
+_GAME_DIR="$(dirname "$GAME_EXE")"
+if [ ! -f "$_GAME_DIR/shaders.rpf" ]; then
+  echo "[ViceMac Rosetta] Warning: shaders.rpf not found beside $GAME_EXE — game folder may be incomplete." >&2
+fi
+
+# Auto-detect chip generation & fanless Air for smooth defaults (overrides always win)
+CHIP_BRAND="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo 'Apple Silicon')"
+MODEL_NAME="$(system_profiler SPHardwareDataType 2>/dev/null | awk -F': ' '/Model Name/ {print $2; exit}' || echo '')"
+RAM_GB=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 17179869184) / 1073741824 ))
+IS_AIR=0
+case "$MODEL_NAME" in *Air*) IS_AIR=1 ;; esac
+IS_M12=0
+case "$CHIP_BRAND" in *"Apple M1"*|*"Apple M2"*) IS_M12=1 ;; esac
+if [ "$IS_M12" -eq 1 ]; then
+  export WINMAC_APPLE78="${WINMAC_APPLE78:-1}"
+  export WINMAC_CROWD_DENSITY="${WINMAC_CROWD_DENSITY:-0.45}"
+  export WINMAC_TRAFFIC_DENSITY="${WINMAC_TRAFFIC_DENSITY:-0.45}"
+  export WINMAC_DRAW_SCALE="${WINMAC_DRAW_SCALE:-0.50}"
+  export WINMAC_SUBRENDER_WORKERS="${WINMAC_SUBRENDER_WORKERS:-3}"
+  export WINMAC_TEXTURE_WORKERS="${WINMAC_TEXTURE_WORKERS:-3}"
+  export WINMAC_FULL_SUN_SHADOWS="${WINMAC_FULL_SUN_SHADOWS:-0}"
+  export WINMAC_METAL_BUDGET_GB="${WINMAC_METAL_BUDGET_GB:-6.0}"
+  export WINMAC_KEPT_MIPS_MB="${WINMAC_KEPT_MIPS_MB:-256}"
+elif [ "$IS_AIR" -eq 1 ] && [ "$RAM_GB" -le 18 ]; then
+  export WINMAC_CROWD_DENSITY="${WINMAC_CROWD_DENSITY:-0.50}"
+  export WINMAC_TRAFFIC_DENSITY="${WINMAC_TRAFFIC_DENSITY:-0.50}"
+  export WINMAC_DRAW_SCALE="${WINMAC_DRAW_SCALE:-0.55}"
+  export WINMAC_SUBRENDER_WORKERS="${WINMAC_SUBRENDER_WORKERS:-4}"
+  export WINMAC_TEXTURE_WORKERS="${WINMAC_TEXTURE_WORKERS:-3}"
+  export WINMAC_FULL_SUN_SHADOWS="${WINMAC_FULL_SUN_SHADOWS:-0}"
+  export WINMAC_METAL_BUDGET_GB="${WINMAC_METAL_BUDGET_GB:-6.4}"
+  export WINMAC_KEPT_MIPS_MB="${WINMAC_KEPT_MIPS_MB:-320}"
 fi
 
 # Default tuned profile (override via env or CLI flags)
@@ -184,6 +229,14 @@ while [ $# -gt 0 ]; do
     --ds-store) export WINMAC_DSTORAGE_STORE=bcpack; shift ;;
     --crowd) export WINMAC_CROWD_DENSITY="$2"; shift 2 ;;
     --traffic) export WINMAC_TRAFFIC_DENSITY="$2"; shift 2 ;;
+    --skip-intro) export WINMAC_SKIP_INTRO=1; shift ;;
+    --series-x-1080p)
+      export WINMAC_CONSOLE=series-x
+      export WINMAC_OUTPUT=1920x1080
+      export WINMAC_UPSCALER=metalfx
+      shift
+      ;;
+    --no-mods) unset WINEDLLOVERRIDES || true; shift ;;
     --mods) export WINEDLLOVERRIDES="xinput1_4=n,b"; shift ;;
     *) echo "Unknown flag: $1" >&2; exit 2 ;;
   esac
@@ -244,4 +297,28 @@ if [ -t 1 ]; then
 else
   echo "[ViceMac Rosetta] FG=$_fg_label Preset=$WINMAC_GRAPHICS_PRESET HDR=$WINMAC_HDR FSR4=$WINMAC_FSR4(${WINMAC_FSR4_MODE:-off}) Crowd=$WINMAC_CROWD_DENSITY Traffic=$WINMAC_TRAFFIC_DENSITY Draw=$WINMAC_DRAW_SCALE"
 fi
-exec "$REPO/tools/macos/play-logged.sh"
+_log_tag="gtavi-rosetta-$(date +%Y%m%d-%H%M%S)"
+_log_file="$REPO/bench-logs/${_log_tag}.log"
+mkdir -p "$REPO/bench-logs"
+echo "[ViceMac Rosetta] Chip: $CHIP_BRAND ($RAM_GB GB${IS_AIR:+, Air=$IS_AIR})"
+echo "[ViceMac Rosetta] Log: $_log_file"
+echo "[ViceMac Rosetta] First launch warms up GPU shaders (~2–6 min, black screen / fps=0 is normal) — please leave Terminal open!"
+LAUNCH_RC=0
+"$REPO/tools/macos/play-logged.sh" "$_log_tag" || LAUNCH_RC=$?
+if [ -f "$_log_file" ]; then
+  _saw_fps="$(perl -pe 's/\e\[[0-9;]*m//g' "$_log_file" 2>/dev/null | grep -m1 'metal frame summary' || true)"
+  if [ "$LAUNCH_RC" -ne 0 ] || [ -z "$_saw_fps" ]; then
+    echo ""
+    echo "[ViceMac Rosetta] Launch exited early (code=$LAUNCH_RC, no frames rendered). Last 40 lines of log:"
+    echo "--------------------------------------------------------------------"
+    tail -n 40 "$_log_file"
+    echo "--------------------------------------------------------------------"
+    echo "[ViceMac Rosetta] Full log: $_log_file"
+    if grep -q "llvm-ar" "$_log_file" 2>/dev/null; then
+      echo "[ViceMac Rosetta] Fix: install Xcode CLT + run: cd \"$REPO\" && ./setup.sh"
+    elif grep -qi "libmetalirconverter" "$_log_file" 2>/dev/null; then
+      echo "[ViceMac Rosetta] Fix: install GPTK 4.0 beta 4 DMG or CrossOver Preview, then re-run ./setup.sh."
+    fi
+  fi
+fi
+exit "$LAUNCH_RC"

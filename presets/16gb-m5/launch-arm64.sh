@@ -51,6 +51,12 @@ while [ $# -gt 0 ]; do
     --fg3) export WINMAC_METALFX_FG_FACTOR=3; VICEMAC_FORCE_FG=3x; shift ;;
     --fg2) export WINMAC_METALFX_FG_FACTOR=2; VICEMAC_FORCE_FG=2x; shift ;;
     --no-fg) VICEMAC_FORCE_FG=off; shift ;;
+    --series-x-1080p)
+      export WINMAC_CONSOLE=series-x
+      export WINMAC_OUTPUT=1920x1080
+      export WINMAC_UPSCALER=metalfx
+      shift
+      ;;
     --drops) export WINMAC_METALFX_DROPS=1; shift ;;
     --cpu-times) export WINMAC_METAL_CPU_TIMES=1; shift ;;
     -h|--help)
@@ -64,16 +70,37 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ -f "$GAME_EXE" ] || { echo "Error: game executable not found at $GAME_EXE" >&2; exit 1; }
-[ -x "$WINE_DIR/bin/wine" ] || { echo "Error: ARM64 Wine not found at $WINE_DIR" >&2; exit 1; }
+[ -f "$GAME_EXE" ] || { echo "Error: game executable not found at $GAME_EXE" >&2; echo "Tip: Select your game folder in ViceMac.app (Setup -> Step 4) or set WINMAC_GAME_EXE." >&2; exit 1; }
+if [ ! -f "$GAME_DIR/shaders.rpf" ]; then
+  echo "[ViceMac] Warning: shaders.rpf not found beside $GAME_EXE — launch may fail if your game folder is incomplete." >&2
+fi
+[ -x "$WINE_DIR/bin/wine" ] || { echo "Error: ARM64 Wine not found at $WINE_DIR" >&2; echo "Tip: Open ViceMac.app -> Setup -> Step 5 -> ARM64 Wine (or switch to Rosetta fallback)." >&2; exit 1; }
 
 # Native ARM64 Wine 12 + Apple CrossArchitecture.framework + ARM64EC WinMac environment
 export WINMAC_WINE_ARM64=1
 export WINMAC_ARM64_TRANSLATOR="${WINMAC_ARM64_TRANSLATOR:-crossarch}"
 export WINMAC_ARM64EC=1
-export WINMAC_MSC_LIB="${WINMAC_MSC_LIB:-/usr/local/lib/libmetalirconverter.dylib}"
-export WINMAC_LLVM_MINGW="${WINMAC_LLVM_MINGW:-$HOME/Dev/llvm-mingw}"
-export AR_arm64ec_pc_windows_msvc="${AR_arm64ec_pc_windows_msvc:-$WINMAC_LLVM_MINGW/bin/llvm-ar}"
+# Auto-discover llvm-mingw and libmetalirconverter instead of assuming one user's layout.
+if [ -z "${WINMAC_LLVM_MINGW:-}" ]; then
+  for _cand in "$REPO/target/llvm-mingw" "$HOME/Library/Caches/winmac-macos-arm64/target/llvm-mingw" "$HOME/Dev/llvm-mingw"; do
+    if [ -x "$_cand/bin/arm64ec-w64-mingw32-clang" ]; then
+      WINMAC_LLVM_MINGW="$_cand"
+      break
+    fi
+  done
+  WINMAC_LLVM_MINGW="${WINMAC_LLVM_MINGW:-$REPO/target/llvm-mingw}"
+fi
+export WINMAC_LLVM_MINGW
+if [ -z "${AR_arm64ec_pc_windows_msvc:-}" ] && [ -x "$WINMAC_LLVM_MINGW/bin/llvm-ar" ]; then
+  export AR_arm64ec_pc_windows_msvc="$WINMAC_LLVM_MINGW/bin/llvm-ar"
+elif [ -z "${AR_arm64ec_pc_windows_msvc:-}" ] && [ -x /opt/homebrew/opt/llvm/bin/llvm-ar ]; then
+  export AR_arm64ec_pc_windows_msvc=/opt/homebrew/opt/llvm/bin/llvm-ar
+fi
+# Leave WINMAC_MSC_LIB unset unless explicitly provided or present at /usr/local/lib,
+# so tools/macos/repro-native.sh can auto-detect CrossOver Preview's arm64 dylib too.
+if [ -z "${WINMAC_MSC_LIB:-}" ] && [ -f /usr/local/lib/libmetalirconverter.dylib ]; then
+  export WINMAC_MSC_LIB=/usr/local/lib/libmetalirconverter.dylib
+fi
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export PATH="$HOME/.cargo/bin:$WINMAC_LLVM_MINGW/bin:$HOME/homebrew/bin:$PATH"
 export WINEPREFIX="$WINEPREFIX_DIR"
@@ -81,7 +108,59 @@ export WINMAC_GPU=metal
 export WINMAC_GAME_EXE="$GAME_EXE"
 export WINMAC_PREWARM="$PREWARM_MODE"
 
-# Tuned 16 GB Apple M5 profile (zero quality compromise, water untouched)
+# Auto-detect chip generation, cooling class (fanless Air vs active Pro/mini), and RAM
+CHIP_BRAND="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo 'Apple Silicon')"
+MODEL_NAME="$(system_profiler SPHardwareDataType 2>/dev/null | awk -F': ' '/Model Name/ {print $2; exit}' || echo '')"
+RAM_BYTES="$(sysctl -n hw.memsize 2>/dev/null || echo 17179869184)"
+RAM_GB=$((RAM_BYTES / 1073741824))
+IS_AIR=0
+case "$MODEL_NAME" in *Air*) IS_AIR=1 ;; esac
+IS_M12=0
+case "$CHIP_BRAND" in *"Apple M1"*|*"Apple M2"*) IS_M12=1 ;; esac
+
+# Set chip-tier defaults (explicit env vars or preset flags always win).
+if [ "$IS_M12" -eq 1 ]; then
+  PROFILE_LABEL="${CHIP_BRAND} (M1/M2 Smooth)"
+  export WINMAC_APPLE78="${WINMAC_APPLE78:-1}"
+  export WINMAC_APPLE9_MAX="${WINMAC_APPLE9_MAX:-0}"
+  export WINMAC_FRAME_RATE="${WINMAC_FRAME_RATE:-60}"
+  export WINMAC_UPSCALER_MODE="${WINMAC_UPSCALER_MODE:-50%}"
+  export WINMAC_DRAW_SCALE="${WINMAC_DRAW_SCALE:-0.50}"
+  export WINMAC_CROWD_DENSITY="${WINMAC_CROWD_DENSITY:-0.45}"
+  export WINMAC_TRAFFIC_DENSITY="${WINMAC_TRAFFIC_DENSITY:-0.45}"
+  export WINMAC_METAL_TEX_MIP_DROP="${WINMAC_METAL_TEX_MIP_DROP:-1}"
+  export WINMAC_METAL_ANISOTROPY="${WINMAC_METAL_ANISOTROPY:-8}"
+  export WINMAC_SUBRENDER_WORKERS="${WINMAC_SUBRENDER_WORKERS:-3}"
+  export WINMAC_TEXTURE_WORKERS="${WINMAC_TEXTURE_WORKERS:-3}"
+  export WINMAC_FULL_SUN_SHADOWS="${WINMAC_FULL_SUN_SHADOWS:-0}"
+  export WINMAC_METAL_BUDGET_GB="${WINMAC_METAL_BUDGET_GB:-6.0}"
+  export WINMAC_KEPT_MIPS_MB="${WINMAC_KEPT_MIPS_MB:-256}"
+elif [ "$IS_AIR" -eq 1 ] && [ "$RAM_GB" -le 18 ]; then
+  PROFILE_LABEL="${CHIP_BRAND} Air (Cool Sustained)"
+  export WINMAC_APPLE9_MAX="${WINMAC_APPLE9_MAX:-1}"
+  export WINMAC_FRAME_RATE="${WINMAC_FRAME_RATE:-60}"
+  export WINMAC_UPSCALER_MODE="${WINMAC_UPSCALER_MODE:-50%}"
+  export WINMAC_DRAW_SCALE="${WINMAC_DRAW_SCALE:-0.55}"
+  export WINMAC_CROWD_DENSITY="${WINMAC_CROWD_DENSITY:-0.50}"
+  export WINMAC_TRAFFIC_DENSITY="${WINMAC_TRAFFIC_DENSITY:-0.50}"
+  export WINMAC_METAL_TEX_MIP_DROP="${WINMAC_METAL_TEX_MIP_DROP:-0}"
+  export WINMAC_METAL_ANISOTROPY="${WINMAC_METAL_ANISOTROPY:-16}"
+  export WINMAC_SUBRENDER_WORKERS="${WINMAC_SUBRENDER_WORKERS:-4}"
+  export WINMAC_TEXTURE_WORKERS="${WINMAC_TEXTURE_WORKERS:-3}"
+  export WINMAC_FULL_SUN_SHADOWS="${WINMAC_FULL_SUN_SHADOWS:-0}"
+  export WINMAC_METAL_BUDGET_GB="${WINMAC_METAL_BUDGET_GB:-6.4}"
+  export WINMAC_KEPT_MIPS_MB="${WINMAC_KEPT_MIPS_MB:-320}"
+elif [ "$RAM_GB" -ge 24 ]; then
+  PROFILE_LABEL="${CHIP_BRAND} ${RAM_GB}GB (High Headroom)"
+  export WINMAC_APPLE9_MAX="${WINMAC_APPLE9_MAX:-1}"
+  export WINMAC_METAL_BUDGET_GB="${WINMAC_METAL_BUDGET_GB:-9.0}"
+  export WINMAC_KEPT_MIPS_MB="${WINMAC_KEPT_MIPS_MB:-512}"
+else
+  PROFILE_LABEL="${CHIP_BRAND} ${RAM_GB}GB (Active-Cooled)"
+  export WINMAC_APPLE9_MAX="${WINMAC_APPLE9_MAX:-1}"
+fi
+
+# Tuned Apple Silicon defaults (any value already set above or by user wins)
 export WINMAC_SET="${WINMAC_SET:-16gb}"
 export WINMAC_CONSOLE="${WINMAC_CONSOLE:-series-s}"
 export WINMAC_GRAPHICS_PRESET="${WINMAC_GRAPHICS_PRESET:-low}"
@@ -300,9 +379,16 @@ configure_mods() {
   local cleaned
   cleaned="$(strip_xinput_override "${WINEDLLOVERRIDES:-}")"
   if [ "$WINMAC_MODS" = "1" ]; then
-    [ -f "$MODS_DIR/bin/xinput1_4.dll" ] || { echo "Error: missing mod proxy at $MODS_DIR/bin/xinput1_4.dll" >&2; exit 1; }
-    [ -f "$MODS_DIR/mods/ViceHook.dll" ] || { echo "Error: missing ViceHook.dll at $MODS_DIR/mods/ViceHook.dll" >&2; exit 1; }
-    [ -f "$MODS_DIR/mods/Kerosene.asi" ] || { echo "Error: missing Kerosene.asi at $MODS_DIR/mods/Kerosene.asi" >&2; exit 1; }
+    if [ ! -f "$MODS_DIR/bin/xinput1_4.dll" ]; then
+      echo "[ViceMac] Error: missing mod proxy at $MODS_DIR/bin/xinput1_4.dll" >&2
+      echo "[ViceMac] Fix: open ViceMac.app -> Mods -> click 'Build xinput1_4.dll', or toggle Load Mods OFF." >&2
+      exit 1
+    fi
+    if [ ! -f "$MODS_DIR/mods/ViceHook.dll" ] || [ ! -f "$MODS_DIR/mods/Kerosene.asi" ]; then
+      echo "[ViceMac] Error: missing ViceHook.dll or Kerosene.asi in $MODS_DIR/mods" >&2
+      echo "[ViceMac] Fix: open ViceMac.app -> Mods -> click '1-Click Install', or run with --no-mods." >&2
+      exit 1
+    fi
     if [ ! -f "$MODS_DIR/mods/ViceHook.ini" ]; then
       echo "[ViceMac] Note: create $MODS_DIR/mods/ViceHook.ini with [textures] storage_hook=0 (see presets/16gb-m5/ViceHook.example.ini) to avoid ARM64EC OpenFile detour crash." >&2
     fi
@@ -355,14 +441,28 @@ NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 10)"
 _fg_label="F10 saved (default ${WINMAC_METALFX_FG_FACTOR}x)"
 [ "$VICEMAC_FORCE_FG" = "off" ] && _fg_label="OFF (native)"
 case "$VICEMAC_FORCE_FG" in 2x|3x|4x) _fg_label="$VICEMAC_FORCE_FG (CLI override)" ;; esac
+_is_first_launch=1
+if ls "$BENCH_DIR"/gtavi-arm64-*.log >/dev/null 2>&1 && grep -q "metal frame summary" "$BENCH_DIR"/gtavi-arm64-*.log 2>/dev/null; then
+  _is_first_launch=0
+fi
+
 if [ -t 1 ]; then
-  printf '\033[1;38;2;255;93;177m[ViceMac]\033[0m \033[1;38;2;88;184;255mNative ARM64 Launcher (16 GB Apple Silicon)\033[0m\n'
-  printf '\033[1;38;2;255;93;177m[ViceMac]\033[0m FG=%s Cap=%s Crowd=%s Traffic=%s Draw=%s Aniso=%s Drops=%s Mods=%s\n' "$_fg_label" "$WINMAC_FRAME_RATE" "$WINMAC_CROWD_DENSITY" "$WINMAC_TRAFFIC_DENSITY" "$WINMAC_DRAW_SCALE" "$WINMAC_METAL_ANISOTROPY" "$WINMAC_METALFX_DROPS" "$WINMAC_MODS"
+  printf '\033[1;38;2;255;93;177m[ViceMac]\033[0m \033[1;38;2;88;184;255mNative ARM64 Launcher — %s\033[0m\n' "$PROFILE_LABEL"
+  printf '\033[1;38;2;255;93;177m[ViceMac]\033[0m Console=%s FG=%s Scale=%s Cap=%s Crowd=%s Traffic=%s Draw=%s Aniso=%s MipDrop=%s Mods=%s\n' "$WINMAC_CONSOLE" "$_fg_label" "$WINMAC_UPSCALER_MODE" "$WINMAC_FRAME_RATE" "$WINMAC_CROWD_DENSITY" "$WINMAC_TRAFFIC_DENSITY" "$WINMAC_DRAW_SCALE" "$WINMAC_METAL_ANISOTROPY" "$WINMAC_METAL_TEX_MIP_DROP" "$WINMAC_MODS"
   printf '\033[1;38;2;180;123;255m[ViceMac]\033[0m Log: %s\n' "$log_file"
 else
-  echo "[ViceMac] Native ARM64 Launcher (16 GB Apple Silicon)"
-  echo "[ViceMac] FG=$_fg_label Cap=$WINMAC_FRAME_RATE Crowd=$WINMAC_CROWD_DENSITY Traffic=$WINMAC_TRAFFIC_DENSITY Draw=$WINMAC_DRAW_SCALE Aniso=$WINMAC_METAL_ANISOTROPY Drops=$WINMAC_METALFX_DROPS Mods=$WINMAC_MODS"
+  echo "[ViceMac] Native ARM64 Launcher — $PROFILE_LABEL"
+  echo "[ViceMac] Console=$WINMAC_CONSOLE FG=$_fg_label Scale=$WINMAC_UPSCALER_MODE Cap=$WINMAC_FRAME_RATE Crowd=$WINMAC_CROWD_DENSITY Traffic=$WINMAC_TRAFFIC_DENSITY Draw=$WINMAC_DRAW_SCALE Aniso=$WINMAC_METAL_ANISOTROPY MipDrop=$WINMAC_METAL_TEX_MIP_DROP Mods=$WINMAC_MODS"
   echo "[ViceMac] Log: $log_file"
+fi
+if [ "$_is_first_launch" -eq 1 ]; then
+  echo ""
+  echo "[ViceMac] First launch detected — building & warming up GPU shader pipelines."
+  echo "[ViceMac] This takes ~2–6 minutes once (black screen / fps=0 at first is normal)."
+  echo "[ViceMac] Please leave this Terminal window open. Later launches start much faster!"
+  echo ""
+else
+  echo "[ViceMac] Starting game — first frame may take 15–90s while shaders warm up..."
 fi
 
 (
@@ -386,6 +486,8 @@ while kill -0 "$LAUNCH_PID" 2>/dev/null; do
   state_note=""
   if awk -v b="${b_cpu:-0}" 'BEGIN { exit !(b > 0.5) }'; then
     state_note=" build_cpu=${b_cpu}% (compiling winmac.exe)"
+  elif [ -z "$fps_now" ] || [ "$fps_now" = "0" ]; then
+    state_note=" (warming up shaders — please wait...)"
   fi
   line="$(date '+%H:%M:%S') t=${elapsed}s sys_cpu=${sys_cpu}% game_cpu=${g_cpu}%${state_note} therm_limit=${therm_limit} swap=${swap_now:-0}MiB fps=${fps_now:-0}"
   echo "[ViceMac Watchdog] $line"
@@ -397,7 +499,29 @@ while kill -0 "$LAUNCH_PID" 2>/dev/null; do
   fi
 done
 
-wait "$LAUNCH_PID" || true
+LAUNCH_RC=0
+wait "$LAUNCH_PID" || LAUNCH_RC=$?
 trap - INT TERM
 cleanup_mod_links
+# Surface the real crash/error automatically if the game exited before producing frames.
+if [ -f "$log_file" ]; then
+  _saw_fps="$(perl -pe 's/\e\[[0-9;]*m//g' "$log_file" 2>/dev/null | grep -m1 'metal frame summary' || true)"
+  if [ "$LAUNCH_RC" -ne 0 ] || [ -z "$_saw_fps" ]; then
+    echo ""
+    echo "[ViceMac] Launch exited early (code=$LAUNCH_RC, no frames rendered). Last 40 lines of log:"
+    echo "--------------------------------------------------------------------"
+    tail -n 40 "$log_file"
+    echo "--------------------------------------------------------------------"
+    echo "[ViceMac] Full log: $log_file"
+    if grep -q "llvm-ar" "$log_file" 2>/dev/null; then
+      echo "[ViceMac] Fix: llvm-mingw missing — run: cd \"$REPO\" && ./tools/macos/setup-arm64.sh"
+    elif grep -qi "libmetalirconverter" "$log_file" 2>/dev/null; then
+      echo "[ViceMac] Fix: libmetalirconverter.dylib not found — install GPTK 4.0 beta 4 DMG or CrossOver Preview, then re-run setup-arm64.sh."
+    elif grep -qi "xinput1_4" "$log_file" 2>/dev/null; then
+      echo "[ViceMac] Fix: open ViceMac.app -> Mods -> click 'Build xinput1_4.dll', or toggle Load Mods OFF."
+    elif grep -qi "shaders.rpf\|game_scarlett" "$log_file" 2>/dev/null; then
+      echo "[ViceMac] Fix: verify your game folder contains both game_scarlett_master.exe and shaders.rpf."
+    fi
+  fi
+fi
 [ -x "$REPO/tools/macos/score-bench.sh" ] && [ -f "$log_file" ] && "$REPO/tools/macos/score-bench.sh" "$log_file" || true
