@@ -138,6 +138,12 @@ https://github.com/dartersfloss/hayt
 - crates/winmac-hle/src/modules/dstorage.rs: retry failed DirectStorage reads up to
   6 times within 1.8 s with file reopen (adapted from hayt b9f6f74e, originally
   from HybridMac c3e6b94).
+- tools/metal/bridge/tile-kinds.h and tools/metal/bridge/mtl4-cmd-submit.h:
+  split tile-kinds draw counting/key lookup, skip clock read when not surveying,
+  hoist tile env flags per submit, and cache tile table lookups in a 256-slot
+  direct-mapped cache (adapted from hayt #187, c220397a).
+- tools/metal/bridge/mtl4-cmd-state.h: rate-limit memory dump on Metal 4 GPU
+  fault bursts (adapted from hayt #186, 0c2d1c68).
 
 ----------------------------------------------------------------------
 TheHandsomeShr3k/HybridMac (GPL-3.0-or-later)

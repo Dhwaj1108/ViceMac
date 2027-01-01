@@ -148,7 +148,7 @@ final class LauncherState: ObservableObject {
     @Published var brewReady: Bool = false
 
     // In-app self-updater (GitHub Releases)
-    @Published var currentVersion: String = "0.1.26"
+    @Published var currentVersion: String = "0.1.27"
     @Published var autoProfileLabel: String = "Auto-Detecting Chip…"
     @Published var latestReleaseTag: String = ""
     @Published var latestAppZipURL: String = ""

@@ -218,6 +218,9 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         const int alias_queue = (alias_mode == 1);
         const int rt_split = mtl4_rt_split_n();
         const int gt_level = gt_env_level();
+        const int do_tile_survey = tile_survey();
+        const int do_tile_kinds = tile_kinds_on();
+        const int count_tiles = do_tile_survey || do_tile_kinds;
         const int gt_split = (gt_level >= 2);
         const int chains = barrier_chains_on();
         if (chains && profile_cpu) barrier_chains_report(now_ns());
@@ -1714,8 +1717,17 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 BOOL will_split = (pass_has & PASS_UNKNOWN) ? mtl4_pass_has_inpass_split(w, at + len, a->words) != 0
                                                             : (pass_has & PASS_SPLITS) != 0;
                 MTL4RenderPassDescriptor *rpd4 = mtl4_make_render_pass_desc(o, NO, will_split);
-                const uint32_t survey = tile_survey() ? tile_kind(o, w, at + len, a->words) : 0;
-                tile_set(rpd4, survey ? survey & 3 : tile_kinds_side(o, w, at + len, a->words));
+                uint32_t survey = 0, tile_side = 0;
+                if (count_tiles) {
+                    const struct tile_draw_counts tdraws = tile_collect_draws(w, at + len, a->words);
+                    if (do_tile_survey) {
+                        survey = tile_kind_from_draws(o, tdraws, 1);
+                        tile_side = survey & 3;
+                    } else if (do_tile_kinds) {
+                        tile_side = m4_cached_tile_side(o, tdraws);
+                    }
+                    tile_set(rpd4, tile_side);
+                }
                 if (gt4_heap && gt_n < GT_MAX) {
                     [cb4 writeTimestampIntoHeap:(id<MTL4CounterHeap>)gt4_heap atIndex:(NSUInteger)(2 * gt_n)];
                     gt_cur = &gt_rec[gt_n]; memset(gt_cur, 0, sizeof(*gt_cur)); M4_GT_PRE();

@@ -1,7 +1,7 @@
 // Tile size per render pass. Some passes are faster with 16x16 or 32x16 tiles than with the default 32x32, others are much
 // slower, so there's a table. The picture is the same either way.
 //
-// WINMAC_METAL_TILE_KINDS=1: use the table. Measured on an M3 Max only (Apple family 9).
+// WINMAC_METAL_TILE_KINDS=1: use the table. Measured on M3 Max (Apple family 9) and M5 (Apple family 10).
 // WINMAC_METAL_TILE_SURVEY=1: time every pass in all three sizes, for making a table for another chip. Needs
 // WINMAC_METAL_GPU_TIMES=1. Logs every 30 s: mean ms, mean of squares and count for 32x32, 16x16 and 32x16.
 
@@ -41,6 +41,13 @@ static const uint16_t tile_kinds[][7] = {
     {1152, 720, 3, 1, 4, 1, 1}, {1152, 720, 3, 1, 5, 0, 1}, {1152, 720, 6, 1, 0, 0, 1}, {1152, 720, 6, 1, 1, 0, 2},
     {1152, 720, 6, 1, 2, 0, 1}, {1152, 720, 6, 1, 3, 0, 2}, {1152, 720, 6, 1, 4, 0, 1}, {1152, 720, 8, 0, 0, 0, 1},
     {1536, 1536, 0, 1, 2, 0, 2}, {1728, 1080, 1, 1, 0, 0, 2}, {1728, 1080, 2, 0, 0, 0, 1},
+    // 1040x592 -> 1920x1080 (measured on Apple M5, family 10; z >= 2.6, n >= 30, >= 0.005 ms saved)
+    {33, 19, 0, 0, 1, 0, 2}, {512, 512, 1, 1, 0, 0, 2},
+    {1040, 592, 1, 1, 0, 1, 2}, {1040, 592, 1, 1, 2, 0, 1}, {1040, 592, 1, 1, 2, 2, 2},
+    {1040, 592, 1, 1, 3, 1, 2}, {1040, 592, 1, 1, 3, 2, 1}, {1040, 592, 1, 1, 4, 0, 1},
+    {1040, 592, 1, 1, 4, 1, 1}, {1040, 592, 2, 1, 1, 0, 2}, {1040, 592, 3, 1, 4, 0, 2},
+    {1040, 592, 6, 1, 2, 0, 1}, {1040, 592, 6, 1, 2, 1, 2}, {1040, 592, 6, 1, 3, 1, 1},
+    {1040, 592, 6, 1, 4, 0, 1}, {1536, 1536, 0, 1, 3, 2, 2},
 };
 static int tile_survey(void)
 {
@@ -50,22 +57,39 @@ static int tile_survey(void)
     return on;
 }
 static unsigned tile_bits(u64 v) { unsigned n = 0; while (v) { n++; v >>= 1; } return n; }
+
+// Adapted from dartersfloss/hayt #187 (c220397a, GPL-3.0-or-later; see NOTICE):
+// split draw counting, key construction, and table lookup out; skip
+// CFAbsoluteTimeGetCurrent() on non-survey lookups; cache table results in a
+// 256-entry direct-mapped cache serialized by submit_lock.
+struct tile_draw_counts { u64 draws, instances; };
+
+static inline void tile_count_draw(struct tile_draw_counts *counts, u64 k, u64 len, const u64 *cmd)
+{
+    if (k == K_DRAW && len == 6) { counts->draws++; counts->instances += cmd[4]; }
+    else if (k == K_DRAW_INDEXED && len == 9) { counts->draws++; counts->instances += cmd[6]; }
+    else if (k == K_DRAW_MESH || k == K_DRAW_GEOMETRY || k == K_INDIRECT) counts->draws++;
+}
+
 // Bits: survey side 0-1, color targets 2-5, depth 6, draws 7-11, instances 12+.
+static uint32_t tile_kind_from_draws(const u64 *o, struct tile_draw_counts counts, int survey)
+{
+    uint32_t colors = 0;
+    for (int i = 0; i < 8; i++) colors += o[5 * i] != 0;
+    const uint32_t side = survey ? 1u + (uint32_t)((u64)CFAbsoluteTimeGetCurrent() % 3) : 0u;
+    return side | colors << 2 | (uint32_t)(o[40] != 0) << 6 | tile_bits(counts.draws) << 7 | tile_bits(counts.instances) << 12;
+}
+
 static uint32_t tile_kind(const u64 *o, const u64 *w, u64 from, u64 words)
 {
-    u64 draws = 0, instances = 0;
+    struct tile_draw_counts counts = {0};
     for (u64 i = from; i < words;) {
         const u64 k = w[i] & 0xffff, l = (w[i] >> 16) & 0xffff;
         if (!l || l > words - i || k == K_END_PASS || k == K_PASS) break;
-        if (k == K_DRAW && l == 6) { draws++; instances += w[i + 4]; }
-        else if (k == K_DRAW_INDEXED && l == 9) { draws++; instances += w[i + 6]; }
-        else if (k == K_DRAW_MESH || k == K_DRAW_GEOMETRY || k == K_INDIRECT) draws++;
+        tile_count_draw(&counts, k, l, w + i);
         i += l;
     }
-    uint32_t colors = 0;
-    for (int i = 0; i < 8; i++) colors += o[5 * i] != 0;
-    const uint32_t side = 1 + (uint32_t)((u64)CFAbsoluteTimeGetCurrent() % 3);
-    return side | colors << 2 | (uint32_t)(o[40] != 0) << 6 | tile_bits(draws) << 7 | tile_bits(instances) << 12;
+    return tile_kind_from_draws(o, counts, 1);
 }
 static int tile_kinds_on(void)
 {
@@ -78,18 +102,65 @@ static int tile_kinds_on(void)
     });
     return on;
 }
+
+struct tile_table_key { u64 width, height; unsigned colors, depth, draws, instances; };
+
+static struct tile_table_key tile_make_table_key(const u64 *o, uint32_t kind)
+{
+    const uint32_t inst = kind >> 12;
+    return (struct tile_table_key){
+        o[48], o[49], kind >> 2 & 15, kind >> 6 & 1,
+        (kind >> 7 & 31) / 2, (unsigned)(inst >= 3) + (inst >= 11)
+    };
+}
+
+// 0 if the pass isn't in the table.
+static uint32_t tile_table_side(struct tile_table_key key)
+{
+    for (size_t i = 0; i < sizeof(tile_kinds) / sizeof(*tile_kinds); i++) {
+        const uint16_t *row = tile_kinds[i];
+        if (row[0] == key.width && row[1] == key.height && row[2] == key.colors
+            && row[3] == key.depth && row[4] == key.draws && row[5] == key.instances)
+            return row[6] + 1u;
+    }
+    return 0;
+}
+
+static struct tile_draw_counts tile_collect_draws(const u64 *w, u64 from, u64 words)
+{
+    struct tile_draw_counts counts = {0};
+    for (u64 i = from; i < words;) {
+        const u64 k = w[i] & 0xffff, l = (w[i] >> 16) & 0xffff;
+        if (!l || l > words - i || k == K_END_PASS || k == K_PASS) break;
+        tile_count_draw(&counts, k, l, w + i);
+        i += l;
+    }
+    return counts;
+}
+
+// Direct-mapped 256-entry cache over the six exact tile_kinds table fields.
+// Zero-initialized keys can never match because width and height are non-zero.
+// Caller must hold submit_lock.
+static uint32_t m4_cached_tile_side(const u64 *o, struct tile_draw_counts counts)
+{
+    const struct tile_table_key key = tile_make_table_key(o, tile_kind_from_draws(o, counts, 0));
+    if (!key.width || !key.height || key.width > UINT16_MAX || key.height > UINT16_MAX) return 0;
+    const u64 packed = key.width | (key.height << 16) | ((u64)key.colors << 32) | ((u64)key.depth << 36)
+        | ((u64)key.draws << 37) | ((u64)key.instances << 41);
+    static struct { u64 key; uint32_t side; } cache[256];
+    const unsigned slot = (unsigned)((packed * 0x9E3779B97F4A7C15ull) >> 56);
+    if (cache[slot].key != packed) {
+        cache[slot].key = packed;
+        cache[slot].side = tile_table_side(key);
+    }
+    return cache[slot].side;
+}
+
 // 0 if the pass isn't in the table.
 static uint32_t tile_kinds_side(const u64 *o, const u64 *w, u64 from, u64 words)
 {
     if (!tile_kinds_on()) return 0;
-    const uint32_t k = tile_kind(o, w, from, words), draws = k >> 7 & 31, inst = k >> 12;
-    const u64 key[6] = { o[48], o[49], k >> 2 & 15, k >> 6 & 1, draws / 2, (u64)(inst >= 3) + (inst >= 11) };
-    for (size_t i = 0; i < sizeof(tile_kinds) / sizeof(*tile_kinds); i++) {
-        int same = 1;
-        for (int j = 0; j < 6 && same; j++) same = tile_kinds[i][j] == key[j];
-        if (same) return tile_kinds[i][6] + 1u;
-    }
-    return 0;
+    return tile_table_side(tile_make_table_key(o, tile_kind_from_draws(o, tile_collect_draws(w, from, words), 0)));
 }
 // 0: leave it, 1: 32x32, 2: 16x16, 3: 32x16
 static void tile_set(id pass, uint32_t side)
