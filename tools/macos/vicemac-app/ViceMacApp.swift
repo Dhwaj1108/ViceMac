@@ -1,6 +1,8 @@
 import AppKit
 import CryptoKit
+import Darwin
 import Foundation
+import Metal
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -9,13 +11,17 @@ import UniformTypeIdentifiers
 // Contains no game files or proprietary third-party binaries.
 
 enum ViceTheme: String, CaseIterable, Identifiable {
+    case liquidGlass = "Vice Liquid Glass"
     case viceNeon = "Vice Neon"
     case midnightCyan = "Midnight Cyan"
     case stealthCarbon = "Stealth Carbon"
     var id: String { rawValue }
 
+    var isGlass: Bool { self == .liquidGlass }
+
     var bgTop: Color {
         switch self {
+        case .liquidGlass: return Color(red: 0.055, green: 0.035, blue: 0.125)
         case .viceNeon: return Color(red: 0.055, green: 0.04, blue: 0.13)
         case .midnightCyan: return Color(red: 0.03, green: 0.07, blue: 0.11)
         case .stealthCarbon: return Color(red: 0.07, green: 0.075, blue: 0.085)
@@ -23,14 +29,17 @@ enum ViceTheme: String, CaseIterable, Identifiable {
     }
     var bgBottom: Color {
         switch self {
+        case .liquidGlass: return Color(red: 0.024, green: 0.045, blue: 0.105)
         case .viceNeon: return Color(red: 0.025, green: 0.028, blue: 0.075)
         case .midnightCyan: return Color(red: 0.02, green: 0.04, blue: 0.07)
         case .stealthCarbon: return Color(red: 0.045, green: 0.048, blue: 0.055)
         }
     }
-    var cardBg: Color { Color.white.opacity(0.055) }
+    var cardBg: Color { Color.white.opacity(isGlass ? 0.085 : 0.055) }
+    var cardBorder: Color { Color.white.opacity(isGlass ? 0.16 : 0.09) }
     var accentA: Color {
         switch self {
+        case .liquidGlass: return Color(red: 1.00, green: 0.36, blue: 0.69)
         case .viceNeon: return Color(red: 1.00, green: 0.36, blue: 0.69)
         case .midnightCyan: return Color(red: 0.22, green: 0.88, blue: 1.00)
         case .stealthCarbon: return Color(red: 0.82, green: 0.88, blue: 0.96)
@@ -38,6 +47,7 @@ enum ViceTheme: String, CaseIterable, Identifiable {
     }
     var accentB: Color {
         switch self {
+        case .liquidGlass: return Color(red: 0.34, green: 0.72, blue: 1.00)
         case .viceNeon: return Color(red: 0.34, green: 0.72, blue: 1.00)
         case .midnightCyan: return Color(red: 0.24, green: 0.96, blue: 0.62)
         case .stealthCarbon: return Color(red: 0.50, green: 0.62, blue: 0.78)
@@ -45,6 +55,36 @@ enum ViceTheme: String, CaseIterable, Identifiable {
     }
     var gradient: LinearGradient {
         LinearGradient(colors: [accentA, accentB], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+}
+
+struct GlassBackdropView: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .hudWindow
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = material
+        v.blendingMode = .behindWindow
+        v.state = .active
+        v.appearance = NSAppearance(named: .darkAqua)
+        return v
+    }
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.state = .active
+    }
+}
+
+struct CacheFolderEntry: Identifiable {
+    let id: String
+    let name: String
+    let path: String
+    let bytes: Int64
+    var sizeText: String {
+        let gb = Double(bytes) / 1_073_741_824.0
+        if gb >= 1.0 { return String(format: "%.2f GB", gb) }
+        let mb = Double(bytes) / 1_048_576.0
+        if mb >= 1.0 { return String(format: "%.0f MB", mb) }
+        return String(format: "%.0f KB", max(0, Double(bytes) / 1024.0))
     }
 }
 
@@ -92,11 +132,18 @@ struct ModEntry: Identifiable {
 
 struct TelemetrySnapshot {
     var chip: String = "Apple Silicon"
+    var gpuName: String = "Apple GPU"
+    var gpuCores: Int = 0
     var ramGB: String = "16 GB"
+    var ramTotalGB: Double = 16
+    var ramUsedGB: Double = 0
     var swapMiB: String = "—"
     var thermal: String = "Nominal (0)"
+    var thermalLevel: Int = 0
     var repoCommit: String = "—"
     var latestFPS: String = "—"
+    var latestSwapMiB: String = "—"
+    var latestGpuErrors: Int = -1
     var latestLogPath: String = ""
     var storageHookSafe: Bool = false
     var keroseneVersion: String = "Not installed"
@@ -124,7 +171,9 @@ private struct GHAsset: Decodable {
 }
 
 final class LauncherState: ObservableObject {
-    @Published var theme: ViceTheme = .viceNeon
+    @Published var theme: ViceTheme = .liquidGlass {
+        didSet { defaults.set(theme.rawValue, forKey: themeKey) }
+    }
     @Published var selectedPreset: LaunchPreset = allPresets[0]
     @Published var useMods: Bool = true
     @Published var skipIntro: Bool = false
@@ -134,6 +183,56 @@ final class LauncherState: ObservableObject {
     @Published var statusLine: String = "Ready"
     @Published var telemetry = TelemetrySnapshot()
     @Published var activeTab: String = "Home"
+
+    // Picture / Graphics controls (persisted & passed cleanly to launch-arm64.sh / launch-16gb.sh)
+    @Published var picUseCustom: Bool = false { didSet { defaults.set(picUseCustom, forKey: "vicemac.picUseCustom") } }
+    @Published var picConsole: String = "series-s" { didSet { defaults.set(picConsole, forKey: "vicemac.picConsole") } }
+    @Published var picOutput: String = "1920x1080" { didSet { defaults.set(picOutput, forKey: "vicemac.picOutput") } }
+    @Published var picFSR4: Bool = false { didSet { defaults.set(picFSR4, forKey: "vicemac.picFSR4") } }
+    @Published var picSharpness: Double = 0.90 { didSet { defaults.set(picSharpness, forKey: "vicemac.picSharpness") } }
+    @Published var picDrawDistance: Double = 0.65 { didSet { defaults.set(picDrawDistance, forKey: "vicemac.picDrawDistance") } }
+    @Published var picPedestrians: Double = 0.60 { didSet { defaults.set(picPedestrians, forKey: "vicemac.picPedestrians") } }
+    @Published var picTraffic: Double = 0.60 { didSet { defaults.set(picTraffic, forKey: "vicemac.picTraffic") } }
+    @Published var picRayTracing: Bool = false { didSet { defaults.set(picRayTracing, forKey: "vicemac.picRayTracing") } }
+    @Published var picHDR: Bool = false { didSet { defaults.set(picHDR, forKey: "vicemac.picHDR") } }
+    @Published var picFrameRateCap: Int = 120 { didSet { defaults.set(picFrameRateCap, forKey: "vicemac.picFrameRateCap") } }
+    @Published var picFrameGen: String = "auto" { didSet { defaults.set(picFrameGen, forKey: "vicemac.picFrameGen") } }
+    @Published var picScreenMode: String = "window" { didSet { defaults.set(picScreenMode, forKey: "vicemac.picScreenMode") } }
+    @Published var picPerfDisplay: String = "winmac" { didSet { defaults.set(picPerfDisplay, forKey: "vicemac.picPerfDisplay") } }
+    @Published var picStartPrewarmed: Bool = true { didSet { defaults.set(picStartPrewarmed, forKey: "vicemac.picStartPrewarmed") } }
+
+    // GPU Optimizer check + Offline Shader Preparation (real progress, ETA, Pause/Resume)
+    @Published var isCheckingGPU: Bool = false
+    @Published var gpuCheckPassed: Bool? = nil
+    @Published var gpuCheckSummary: String = "Not checked yet"
+    @Published var isShaderPrepRunning: Bool = false
+    @Published var isShaderPrepPaused: Bool = false
+    @Published var shaderPrepHeadline: String = ""
+    @Published var shaderPrepSubtext: String = ""
+    @Published var shaderPrepDone: Int = 0
+    @Published var shaderPrepTotal: Int = 0
+    @Published var shaderPrepFraction: Double? = nil
+    @Published var shaderPrepETA: String = ""
+    @Published var shaderPrepLogTail: String = ""
+    @Published var showShaderPrepLog: Bool = false
+    @Published var lastShaderPrepSummary: String = ""
+    private var shaderPrepProc: Process? = nil
+    private var shaderPrepStart: Date? = nil
+    private var shaderPrepPausedAt: Date? = nil
+    private var shaderPrepPausedAccum: TimeInterval = 0
+    private var shaderPrepStageStart: Date? = nil
+    private var shaderPrepTimer: Timer? = nil
+
+    // Shader cache sizes & cleanup
+    @Published var cacheEntries: [CacheFolderEntry] = []
+    @Published var cacheTotalBytes: Int64 = 0
+    @Published var isLoadingCache: Bool = false
+    @Published var showClearCacheAlert: Bool = false
+
+    // Update rollback (previous ViceMac.app backup)
+    @Published var previousVersion: String = ""
+    @Published var previousAppPath: String = ""
+    @Published var showRollbackAlert: Bool = false
 
     @Published var gameExePath: String = ""
     @Published var hasShadersRpf: Bool = false
@@ -178,7 +277,7 @@ final class LauncherState: ObservableObject {
     let autoSetupLogPath: String = "\(NSHomeDirectory())/Library/Logs/ViceMac-setup.log"
 
     // In-app self-updater (GitHub Releases)
-    @Published var currentVersion: String = "0.1.29"
+    @Published var currentVersion: String = "0.1.30"
     @Published var autoProfileLabel: String = "Auto-Detecting Chip…"
     @Published var latestReleaseTag: String = ""
     @Published var latestAppZipURL: String = ""
@@ -214,6 +313,7 @@ final class LauncherState: ObservableObject {
     let modsPath: String
     let settingsPath: String
     private let defaults = UserDefaults.standard
+    private let themeKey = "vicemac.theme"
     private let gameExeKey = "vicemac.gameExePath"
     private let repoPathKey = "vicemac.repoPath"
     private let skipMemWarnKey = "vicemac.skipMemoryWarning"
@@ -256,6 +356,10 @@ final class LauncherState: ObservableObject {
         modsPath = "\(home)/Games/GTAVI_Mods"
         settingsPath = "\(home)/Library/Application Support/WinMac/Saves/7952987A/settings.ini"
         skipMemoryWarning = defaults.bool(forKey: skipMemWarnKey)
+        if let savedTheme = defaults.string(forKey: themeKey), let t = ViceTheme(rawValue: savedTheme) {
+            theme = t
+        }
+        loadPictureSettings()
         if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
             currentVersion = v
         }
@@ -266,14 +370,52 @@ final class LauncherState: ObservableObject {
         detectRepo()
         detectRuntimes()
         detectPrerequisites()
+        detectPreviousVersion()
         if !allSetupReady {
             activeTab = "Setup"
         }
         refreshTelemetry()
+        refreshCacheSizes()
         if gameExePath.isEmpty {
             scanForGame()
         }
         checkForAppUpdate(silent: true)
+    }
+
+    private func loadPictureSettings() {
+        if defaults.object(forKey: "vicemac.picUseCustom") != nil { picUseCustom = defaults.bool(forKey: "vicemac.picUseCustom") }
+        if let c = defaults.string(forKey: "vicemac.picConsole"), !c.isEmpty { picConsole = c }
+        if let o = defaults.string(forKey: "vicemac.picOutput"), !o.isEmpty { picOutput = o }
+        if defaults.object(forKey: "vicemac.picFSR4") != nil { picFSR4 = defaults.bool(forKey: "vicemac.picFSR4") }
+        if defaults.object(forKey: "vicemac.picSharpness") != nil { picSharpness = defaults.double(forKey: "vicemac.picSharpness") }
+        if defaults.object(forKey: "vicemac.picDrawDistance") != nil { picDrawDistance = defaults.double(forKey: "vicemac.picDrawDistance") }
+        if defaults.object(forKey: "vicemac.picPedestrians") != nil { picPedestrians = defaults.double(forKey: "vicemac.picPedestrians") }
+        if defaults.object(forKey: "vicemac.picTraffic") != nil { picTraffic = defaults.double(forKey: "vicemac.picTraffic") }
+        if defaults.object(forKey: "vicemac.picRayTracing") != nil { picRayTracing = defaults.bool(forKey: "vicemac.picRayTracing") }
+        if defaults.object(forKey: "vicemac.picHDR") != nil { picHDR = defaults.bool(forKey: "vicemac.picHDR") }
+        if defaults.object(forKey: "vicemac.picFrameRateCap") != nil { picFrameRateCap = defaults.integer(forKey: "vicemac.picFrameRateCap") }
+        if let fg = defaults.string(forKey: "vicemac.picFrameGen"), !fg.isEmpty { picFrameGen = fg }
+        if let sm = defaults.string(forKey: "vicemac.picScreenMode"), !sm.isEmpty { picScreenMode = sm }
+        if let pd = defaults.string(forKey: "vicemac.picPerfDisplay"), !pd.isEmpty { picPerfDisplay = pd }
+        if defaults.object(forKey: "vicemac.picStartPrewarmed") != nil { picStartPrewarmed = defaults.bool(forKey: "vicemac.picStartPrewarmed") }
+    }
+
+    func resetPictureToPreset() {
+        picUseCustom = false
+        picConsole = selectedPreset.console.isEmpty ? "series-s" : selectedPreset.console
+        picOutput = selectedPreset.output.isEmpty ? "1920x1080" : selectedPreset.output
+        picFSR4 = false
+        picSharpness = 0.90
+        picDrawDistance = Double(selectedPreset.drawScale) ?? 0.65
+        picPedestrians = 0.60
+        picTraffic = 0.60
+        picRayTracing = false
+        picHDR = false
+        picFrameRateCap = 120
+        picFrameGen = "auto"
+        picScreenMode = "window"
+        picPerfDisplay = "winmac"
+        statusLine = "Picture controls reset to \(selectedPreset.title)"
     }
 
     func detectPrerequisites() {
@@ -1055,7 +1197,13 @@ final class LauncherState: ObservableObject {
                 rm -rf "$_stage" 2>/dev/null || true
                 return 1
               fi
-              rm -rf "$_bak" 2>/dev/null || true
+              if [ -e "$_bak" ]; then
+                _prev_root="$HOME/Library/Application Support/ViceMac/previous"
+                mkdir -p "$_prev_root" 2>/dev/null || true
+                rm -rf "$_prev_root/ViceMac.app" 2>/dev/null || true
+                /usr/bin/ditto "$_bak" "$_prev_root/ViceMac.app" 2>/dev/null || true
+                rm -rf "$_bak" 2>/dev/null || true
+              fi
               /usr/bin/xattr -dr com.apple.quarantine "$_dst" 2>/dev/null || true
               return 0
             }
@@ -1116,6 +1264,448 @@ final class LauncherState: ObservableObject {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 NSApplication.shared.terminate(nil)
+            }
+        }
+    }
+
+    func detectPreviousVersion() {
+        let prev = "\(NSHomeDirectory())/Library/Application Support/ViceMac/previous/ViceMac.app"
+        let plist = "\(prev)/Contents/Info.plist"
+        if FileManager.default.fileExists(atPath: "\(prev)/Contents/MacOS/ViceMac"),
+           let dict = NSDictionary(contentsOfFile: plist),
+           let ver = dict["CFBundleShortVersionString"] as? String, !ver.isEmpty {
+            previousAppPath = prev
+            previousVersion = ver
+        } else {
+            previousAppPath = ""
+            previousVersion = ""
+        }
+    }
+
+    func rollbackToPreviousVersion() {
+        guard !previousAppPath.isEmpty, FileManager.default.fileExists(atPath: previousAppPath) else {
+            statusLine = "No previous version backup found"
+            return
+        }
+        let currentAppURL = Bundle.main.bundleURL.standardizedFileURL
+        let destURL = preferredInstallURL(from: currentAppURL)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let scriptPath = "\(NSHomeDirectory())/Library/Caches/vicemac-rollback-\(pid).sh"
+        let logPath = "\(NSHomeDirectory())/Library/Logs/ViceMac-updater.log"
+        let script = """
+        #!/bin/sh
+        set -u
+        PID=\(pid)
+        SRC=\(sq(previousAppPath))
+        DEST=\(sq(destURL.path))
+        DEST_DIR=\(sq(destURL.deletingLastPathComponent().path))
+        LOG=\(sq(logPath))
+        SELF=\(sq(scriptPath))
+        exec >>"$LOG" 2>&1
+        echo "=== ViceMac rollback $(date) -> \(previousVersion) ==="
+        n=0; while kill -0 "$PID" 2>/dev/null && [ "$n" -lt 75 ]; do sleep 0.2; n=$((n + 1)); done
+        STAGE="$DEST_DIR/.ViceMac-rollback-$$.app"
+        BAK="$DEST_DIR/.ViceMac-rollback-bak-$$.app"
+        rm -rf "$STAGE" "$BAK" 2>/dev/null || true
+        if /usr/bin/ditto "$SRC" "$STAGE" && chmod +x "$STAGE/Contents/MacOS/ViceMac" && ([ ! -e "$DEST" ] || mv "$DEST" "$BAK") && mv "$STAGE" "$DEST"; then
+          rm -rf "$BAK" "$SELF" 2>/dev/null || true
+          /usr/bin/xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
+          /usr/bin/open -n "$DEST"
+          exit 0
+        fi
+        [ -e "$BAK" ] && [ ! -e "$DEST" ] && mv "$BAK" "$DEST" 2>/dev/null || true
+        rm -rf "$STAGE" "$SELF" 2>/dev/null || true
+        /usr/bin/open -n "$DEST" 2>/dev/null || true
+        exit 1
+        """
+        do {
+            try script.write(toFile: scriptPath, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptPath)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sh")
+            p.arguments = [scriptPath]
+            try p.run()
+            statusLine = "Rolling back to ViceMac v\(previousVersion)..."
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                NSApplication.shared.terminate(nil)
+            }
+        } catch {
+            statusLine = "Rollback failed: \(error.localizedDescription)"
+        }
+    }
+
+    private func winmacCacheDir() -> String {
+        guard !repoPath.isEmpty else { return "" }
+        let usersDir = "\(repoPath)/target/wineprefix-arm64-play-crossarch/drive_c/users"
+        let direct = "\(usersDir)/\(NSUserName())/AppData/Local/winmac/cache"
+        if FileManager.default.fileExists(atPath: direct) { return direct }
+        if let users = try? FileManager.default.contentsOfDirectory(atPath: usersDir) {
+            for u in users where u != "Public" && u != "crossover" {
+                let cand = "\(usersDir)/\(u)/AppData/Local/winmac/cache"
+                if FileManager.default.fileExists(atPath: cand) { return cand }
+            }
+        }
+        return ""
+    }
+
+    func refreshCacheSizes() {
+        guard !isLoadingCache else { return }
+        isLoadingCache = true
+        let root = winmacCacheDir()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            var entries: [CacheFolderEntry] = []
+            var total: Int64 = 0
+            if !root.isEmpty {
+                let fm = FileManager.default
+                let names = ((try? fm.contentsOfDirectory(atPath: root)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+                for name in names {
+                    let full = "\(root)/\(name)"
+                    var isDir: ObjCBool = false
+                    guard fm.fileExists(atPath: full, isDirectory: &isDir), isDir.boolValue else { continue }
+                    let kbStr = self.runShell("du -sk '\(full.replacingOccurrences(of: "'", with: "'\\''"))' 2>/dev/null | awk '{print $1}'")
+                    let bytes = (Int64(kbStr) ?? 0) * 1024
+                    total += bytes
+                    entries.append(CacheFolderEntry(id: name, name: name, path: full, bytes: bytes))
+                }
+            }
+            entries.sort { $0.bytes > $1.bytes }
+            DispatchQueue.main.async {
+                self.cacheEntries = entries
+                self.cacheTotalBytes = total
+                self.isLoadingCache = false
+            }
+        }
+    }
+
+    var cacheTotalText: String {
+        let gb = Double(cacheTotalBytes) / 1_073_741_824.0
+        if gb >= 1.0 { return String(format: "%.2f GB", gb) }
+        let mb = Double(cacheTotalBytes) / 1_048_576.0
+        return String(format: "%.0f MB", max(0, mb))
+    }
+
+    func clearShaderCaches() {
+        let root = winmacCacheDir()
+        guard !root.isEmpty else { statusLine = "No shader cache folder found"; return }
+        let freed = cacheTotalText
+        statusLine = "Clearing shader caches..."
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let fm = FileManager.default
+            if let items = try? fm.contentsOfDirectory(atPath: root) {
+                for item in items where !item.hasPrefix(".") {
+                    try? fm.removeItem(atPath: "\(root)/\(item)")
+                }
+            }
+            DispatchQueue.main.async {
+                self.statusLine = "Cleared \(freed) of shader caches (saves untouched)"
+                self.refreshCacheSizes()
+            }
+        }
+    }
+
+    private func formatDurationShort(_ sec: Int) -> String {
+        let s = max(0, sec)
+        if s < 60 { return "about \(s) s left" }
+        let m = s / 60
+        let r = s % 60
+        if m >= 10 || r == 0 { return "about \(m) min left" }
+        return "about \(m) min \(r) s left"
+    }
+
+    func verifyGPUOptimizer(completion: ((Bool) -> Void)? = nil) {
+        guard !isCheckingGPU else { return }
+        isCheckingGPU = true
+        let chipText = telemetry.gpuCores > 0 ? "\(telemetry.gpuName) (\(telemetry.gpuCores) GPU cores)" : telemetry.gpuName
+        shaderPrepHeadline = "Checking on \(chipText) that the Metal optimizer computes exact results…"
+        shaderPrepSubtext = "Compiling and running a 1,024-thread Metal kernel check (usually 1–4 s)"
+        shaderPrepFraction = nil
+        shaderPrepETA = ""
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let t0 = CFAbsoluteTimeGetCurrent()
+            var ok = false
+            var detail = ""
+            if let dev = MTLCreateSystemDefaultDevice() {
+                let src = """
+                #include <metal_stdlib>
+                using namespace metal;
+                kernel void vm_verify(device uint* out [[buffer(0)]], uint id [[thread_position_in_grid]]) {
+                    float x = float(id) * 0.125f + 1.0f;
+                    float y = fma(x, 1.375f, -0.25f);
+                    float z = ((id & 1u) != 0u) ? (y * 2.0f - x) : (y + x * 0.5f);
+                    out[id] = as_type<uint>(z) ^ (id * 2654435761u);
+                }
+                """
+                do {
+                    let lib = try dev.makeLibrary(source: src, options: nil)
+                    if let fn = lib.makeFunction(name: "vm_verify"),
+                       let pso = try? dev.makeComputePipelineState(function: fn),
+                       let queue = dev.makeCommandQueue(),
+                       let buf = dev.makeBuffer(length: 1024 * 4, options: .storageModeShared),
+                       let cmd = queue.makeCommandBuffer(),
+                       let enc = cmd.makeComputeCommandEncoder() {
+                        enc.setComputePipelineState(pso)
+                        enc.setBuffer(buf, offset: 0, index: 0)
+                        let tg = min(pso.maxTotalThreadsPerThreadgroup, 256)
+                        enc.dispatchThreads(MTLSize(width: 1024, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: tg, height: 1, depth: 1))
+                        enc.endEncoding()
+                        cmd.commit()
+                        cmd.waitUntilCompleted()
+                        let ptr = buf.contents().bindMemory(to: UInt32.self, capacity: 1024)
+                        var mismatches = 0
+                        for i in 0..<1024 {
+                            let id = UInt32(i)
+                            let x = Float(id) * 0.125 + 1.0
+                            let y = Float(-0.25).addingProduct(x, 1.375)
+                            let z = (id & 1 != 0) ? (y * 2.0 - x) : (y + x * 0.5)
+                            let expected = z.bitPattern ^ (id &* 2654435761)
+                            if ptr[i] != expected { mismatches += 1 }
+                        }
+                        let ms = Int((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+                        if mismatches == 0 && cmd.status == .completed {
+                            ok = true
+                            detail = "Verified exact on \(dev.name)\(self.telemetry.gpuCores > 0 ? " (\(self.telemetry.gpuCores) cores)" : "") in \(ms) ms"
+                        } else {
+                            detail = "Mismatch (\(mismatches)/1024) on \(dev.name)"
+                        }
+                    } else {
+                        detail = "Could not create Metal compute pipeline on \(dev.name)"
+                    }
+                } catch {
+                    detail = "Metal shader check failed: \(error.localizedDescription)"
+                }
+            } else {
+                detail = "No Metal GPU device detected"
+            }
+            DispatchQueue.main.async {
+                self.isCheckingGPU = false
+                self.gpuCheckPassed = ok
+                self.gpuCheckSummary = detail
+                if !self.isShaderPrepRunning {
+                    self.shaderPrepHeadline = ""
+                    self.shaderPrepSubtext = ""
+                    self.statusLine = detail
+                }
+                completion?(ok)
+            }
+        }
+    }
+
+    private func signalProcessTree(rootPid: pid_t, sig: Int32) {
+        let out = runShell("pgrep -P \(rootPid) 2>/dev/null")
+        for line in out.split(whereSeparator: \.isNewline) {
+            if let child = Int32(line.trimmingCharacters(in: .whitespaces)) {
+                signalProcessTree(rootPid: child, sig: sig)
+            }
+        }
+        Darwin.kill(rootPid, sig)
+    }
+
+    func togglePauseShaderPrep() {
+        guard isShaderPrepRunning, let proc = shaderPrepProc, proc.isRunning else { return }
+        if isShaderPrepPaused {
+            signalProcessTree(rootPid: proc.processIdentifier, sig: SIGCONT)
+            if let pausedAt = shaderPrepPausedAt {
+                shaderPrepPausedAccum += Date().timeIntervalSince(pausedAt)
+            }
+            shaderPrepPausedAt = nil
+            isShaderPrepPaused = false
+            shaderPrepSubtext = "Resumed — continuing shader translation…"
+            statusLine = "Resumed shader preparation"
+        } else {
+            signalProcessTree(rootPid: proc.processIdentifier, sig: SIGSTOP)
+            shaderPrepPausedAt = Date()
+            isShaderPrepPaused = true
+            shaderPrepETA = "Paused"
+            shaderPrepSubtext = "Paused — click Resume anytime to continue"
+            statusLine = "Paused shader preparation"
+        }
+    }
+
+    func stopShaderPrep() {
+        guard let proc = shaderPrepProc, proc.isRunning else {
+            shaderPrepTimer?.invalidate()
+            shaderPrepTimer = nil
+            isShaderPrepRunning = false
+            isShaderPrepPaused = false
+            return
+        }
+        if isShaderPrepPaused {
+            signalProcessTree(rootPid: proc.processIdentifier, sig: SIGCONT)
+        }
+        signalProcessTree(rootPid: proc.processIdentifier, sig: SIGTERM)
+        shaderPrepSubtext = "Stopping…"
+        statusLine = "Stopping shader preparation…"
+    }
+
+    func startShaderPrep(mode: String) {
+        guard !isShaderPrepRunning, !isCheckingGPU else { return }
+        guard repoReady, !gameExePath.isEmpty else {
+            activeTab = "Setup"
+            statusLine = "Select your game folder and complete Setup first"
+            return
+        }
+        guard arm64WineReady else {
+            activeTab = "Setup"
+            statusLine = "Install ARM64 Wine first before preparing shaders"
+            return
+        }
+        isShaderPrepRunning = true
+        isShaderPrepPaused = false
+        shaderPrepDone = 0
+        shaderPrepTotal = 0
+        shaderPrepFraction = nil
+        shaderPrepETA = ""
+        shaderPrepLogTail = ""
+        shaderPrepPausedAccum = 0
+        shaderPrepPausedAt = nil
+        shaderPrepStart = Date()
+        shaderPrepStageStart = Date()
+        let label = mode == "pipelines" ? "Prewarming Metal pipelines" : (mode == "recent" ? "Prewarming recent Metal pipelines" : "Translating shaders for this Mac")
+        shaderPrepHeadline = label
+
+        verifyGPUOptimizer { [weak self] _ in
+            guard let self = self, self.isShaderPrepRunning else { return }
+            self.shaderPrepStageStart = Date()
+            self.shaderPrepHeadline = mode == "pipelines" ? "Indexing shader pack pipelines…" : (mode == "recent" ? "Indexing recent Metal pipelines…" : "Scanning shader pack against local cache…")
+            self.shaderPrepSubtext = "First time takes several minutes depending on GPU cores — you can pause or keep browsing tabs."
+            let flag = mode == "pipelines" ? "--prewarm-pipelines" : (mode == "recent" ? "--prewarm-recent" : "--prewarm-only")
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/bash")
+            proc.arguments = [self.launcherPath, flag, "--no-mods", "--no-quit-apps"]
+            var env = ProcessInfo.processInfo.environment
+            env["WINMAC_REPO"] = self.repoPath
+            env["WINMAC_GAME_DIR"] = self.gameDirPath
+            env["WINMAC_GAME_EXE"] = self.gameExePath
+            env["WINMAC_PREWARM_WINDOW"] = "0"
+            if let mingw = self.findMingwDir() { env["WINMAC_LLVM_MINGW"] = mingw }
+            if self.picUseCustom {
+                env["WINMAC_CONSOLE"] = self.picConsole
+                env["WINMAC_OUTPUT"] = self.picOutput
+                env["WINMAC_FSR4"] = self.picFSR4 ? "1" : "0"
+                env["RAYS"] = self.picRayTracing ? "1" : "0"
+            }
+            proc.environment = env
+
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = pipe
+
+            let ansiRe = try? NSRegularExpression(pattern: #"\x1B\[[0-9;]*[A-Za-z]"#)
+            let contRe = try? NSRegularExpression(pattern: #"(\d+) of (\d+) containers"#)
+            let pipeRe = try? NSRegularExpression(pattern: #"(\d+) of (\d+) pipelines to make"#)
+            let contDoneRe = try? NSRegularExpression(pattern: #"^containers\s+(\d+)\s+in\s+([0-9.]+)\s*s:\s*(.+)$"#)
+            let pipeDoneRe = try? NSRegularExpression(pattern: #"^Metal pipelines:\s*(.+)$"#)
+
+            var buffer = Data()
+            var lines: [String] = []
+            pipe.fileHandleForReading.readabilityHandler = { [weak self] fh in
+                let chunk = fh.availableData
+                guard !chunk.isEmpty, let self = self else { return }
+                buffer.append(chunk)
+                while let nl = buffer.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
+                    let lineData = buffer.prefix(upTo: nl)
+                    buffer.removeSubrange(...nl)
+                    guard let raw = String(data: lineData, encoding: .utf8) else { continue }
+                    let cleaned = ansiRe?.stringByReplacingMatches(in: raw, range: NSRange(raw.startIndex..., in: raw), withTemplate: "") ?? raw
+                    let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty { continue }
+                    DispatchQueue.main.async {
+                        lines.append(trimmed)
+                        if lines.count > 120 { lines.removeFirst(lines.count - 120) }
+                        self.shaderPrepLogTail = lines.suffix(60).joined(separator: "\n")
+                        let ns = trimmed as NSString
+                        let full = NSRange(location: 0, length: ns.length)
+                        if let m = contRe?.firstMatch(in: trimmed, range: full),
+                           let d = Int(ns.substring(with: m.range(at: 1))),
+                           let t = Int(ns.substring(with: m.range(at: 2))), t > 0 {
+                            self.shaderPrepDone = d
+                            self.shaderPrepTotal = t
+                            self.shaderPrepFraction = min(1.0, Double(d) / Double(t))
+                            let activeElapsed = max(0.1, Date().timeIntervalSince(self.shaderPrepStageStart ?? Date()) - self.shaderPrepPausedAccum)
+                            let etaTxt: String
+                            if d >= max(10, t / 200) && activeElapsed >= 2.0 && d < t {
+                                let rate = Double(d) / activeElapsed
+                                let rem = Int((Double(t - d) / max(0.001, rate)).rounded())
+                                etaTxt = self.formatDurationShort(rem)
+                            } else {
+                                etaTxt = d >= t ? "finishing…" : "measuring speed…"
+                            }
+                            if !self.isShaderPrepPaused { self.shaderPrepETA = etaTxt }
+                            let nf = NumberFormatter(); nf.numberStyle = .decimal
+                            let dStr = nf.string(from: NSNumber(value: d)) ?? "\(d)"
+                            let tStr = nf.string(from: NSNumber(value: t)) ?? "\(t)"
+                            self.shaderPrepHeadline = "Translating shaders: \(dStr) of \(tStr)"
+                            self.shaderPrepSubtext = trimmed
+                        } else if let m = pipeRe?.firstMatch(in: trimmed, range: full),
+                                  let d = Int(ns.substring(with: m.range(at: 1))),
+                                  let t = Int(ns.substring(with: m.range(at: 2))), t > 0 {
+                            self.shaderPrepDone = d
+                            self.shaderPrepTotal = t
+                            self.shaderPrepFraction = min(1.0, Double(d) / Double(t))
+                            let activeElapsed = max(0.1, Date().timeIntervalSince(self.shaderPrepStageStart ?? Date()) - self.shaderPrepPausedAccum)
+                            let etaTxt = (d >= max(10, t / 200) && activeElapsed >= 2.0 && d < t)
+                                ? self.formatDurationShort(Int((Double(t - d) / max(0.001, Double(d) / activeElapsed)).rounded()))
+                                : "measuring speed…"
+                            if !self.isShaderPrepPaused { self.shaderPrepETA = etaTxt }
+                            let nf = NumberFormatter(); nf.numberStyle = .decimal
+                            let dStr = nf.string(from: NSNumber(value: d)) ?? "\(d)"
+                            let tStr = nf.string(from: NSNumber(value: t)) ?? "\(t)"
+                            self.shaderPrepHeadline = "Building Metal pipelines: \(dStr) of \(tStr)"
+                            self.shaderPrepSubtext = trimmed
+                        } else if let m = contDoneRe?.firstMatch(in: trimmed, range: full) {
+                            let summary = ns.substring(with: m.range(at: 3))
+                            self.lastShaderPrepSummary = "\(ns.substring(with: m.range(at: 1))) containers in \(ns.substring(with: m.range(at: 2))) s (\(summary))"
+                            self.shaderPrepSubtext = trimmed
+                        } else if pipeDoneRe?.firstMatch(in: trimmed, range: full) != nil {
+                            self.lastShaderPrepSummary = trimmed
+                            self.shaderPrepSubtext = trimmed
+                        } else if trimmed.localizedCaseInsensitiveContains("already cached") || trimmed.localizedCaseInsensitiveContains("skipped (previously processed)") {
+                            self.lastShaderPrepSummary = trimmed
+                            self.shaderPrepSubtext = trimmed
+                        }
+                    }
+                }
+            }
+
+            proc.terminationHandler = { [weak self] p in
+                pipe.fileHandleForReading.readabilityHandler = nil
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.shaderPrepTimer?.invalidate()
+                    self.shaderPrepTimer = nil
+                    self.shaderPrepProc = nil
+                    self.isShaderPrepRunning = false
+                    self.isShaderPrepPaused = false
+                    self.shaderPrepETA = ""
+                    if p.terminationStatus == 0 {
+                        self.shaderPrepFraction = 1.0
+                        self.statusLine = self.lastShaderPrepSummary.isEmpty ? "Shaders ready for this Mac!" : "Shaders ready — \(self.lastShaderPrepSummary)"
+                    } else if p.terminationReason == .uncaughtSignal {
+                        self.statusLine = "Shader preparation stopped"
+                    } else {
+                        self.statusLine = "Shader preparation exited with code \(p.terminationStatus) — check log"
+                        self.showShaderPrepLog = true
+                    }
+                    self.refreshCacheSizes()
+                }
+            }
+
+            do {
+                try proc.run()
+                self.shaderPrepProc = proc
+                self.shaderPrepTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                    guard let self = self, self.isShaderPrepRunning, !self.isShaderPrepPaused else { return }
+                    if self.shaderPrepFraction == nil {
+                        let elapsed = Int(Date().timeIntervalSince(self.shaderPrepStart ?? Date()) - self.shaderPrepPausedAccum)
+                        self.shaderPrepETA = String(format: "elapsed %d:%02d", elapsed / 60, elapsed % 60)
+                    }
+                }
+            } catch {
+                self.isShaderPrepRunning = false
+                self.statusLine = "Could not start shader preparation: \(error.localizedDescription)"
             }
         }
     }
@@ -1248,10 +1838,29 @@ final class LauncherState: ObservableObject {
             var snap = TelemetrySnapshot()
             let cpu = self.runShell("sysctl -n machdep.cpu.brand_string")
             snap.chip = cpu.isEmpty ? "Apple Silicon" : cpu
+            if let dev = MTLCreateSystemDefaultDevice() {
+                snap.gpuName = dev.name
+            }
+            let coresStr = self.runShell("ioreg -r -d 1 -c IOAccelerator 2>/dev/null | awk -F'= ' '/\"gpu-core-count\"/ {gsub(/[^0-9]/,\"\",$2); print $2; exit}'")
+            snap.gpuCores = Int(coresStr) ?? 0
             let modelName = self.runShell("system_profiler SPHardwareDataType 2>/dev/null | awk -F': ' '/Model Name/ {print $2; exit}'")
             let memBytes = ProcessInfo.processInfo.physicalMemory
-            let memGB = Int(Double(memBytes) / 1_073_741_824.0)
+            let totalGB = Double(memBytes) / 1_073_741_824.0
+            let memGB = Int(totalGB)
+            snap.ramTotalGB = totalGB
             snap.ramGB = "\(memGB) GB"
+            var vmStats = vm_statistics64()
+            var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
+            let kr = withUnsafeMutablePointer(to: &vmStats) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+                }
+            }
+            if kr == KERN_SUCCESS {
+                let pageSize = Double(vm_kernel_page_size)
+                let usedBytes = Double(vmStats.active_count + vmStats.wire_count + vmStats.compressor_page_count) * pageSize
+                snap.ramUsedGB = min(totalGB, usedBytes / 1_073_741_824.0)
+            }
             let profileText: String
             if snap.chip.contains("M1") || snap.chip.contains("M2") {
                 profileText = "M1/M2 Smooth (50% • Draw 0.50 • MIP Drop 1 • 60 cap)"
@@ -1265,11 +1874,11 @@ final class LauncherState: ObservableObject {
             let swapOut = self.runShell("sysctl -n vm.swapusage | awk '{for(i=1;i<=NF;i++) if($i==\"used\") print $(i+2)}'")
             snap.swapMiB = swapOut.isEmpty ? "0 MiB" : swapOut
             switch ProcessInfo.processInfo.thermalState {
-            case .nominal: snap.thermal = "Nominal (0)"
-            case .fair: snap.thermal = "Moderate (1)"
-            case .serious: snap.thermal = "Heavy (2)"
-            case .critical: snap.thermal = "Critical (3)"
-            @unknown default: snap.thermal = "Unknown"
+            case .nominal: snap.thermal = "Nominal (0)"; snap.thermalLevel = 0
+            case .fair: snap.thermal = "Moderate (1)"; snap.thermalLevel = 1
+            case .serious: snap.thermal = "Heavy (2)"; snap.thermalLevel = 2
+            case .critical: snap.thermal = "Critical (3)"; snap.thermalLevel = 3
+            @unknown default: snap.thermal = "Unknown"; snap.thermalLevel = 0
             }
             if !self.repoPath.isEmpty {
                 let head = self.runShell("git -C '\(self.repoPath)' rev-parse --short HEAD 2>/dev/null")
@@ -1277,8 +1886,15 @@ final class LauncherState: ObservableObject {
                 let log = self.runShell("ls -t '\(self.repoPath)/bench-logs'/gtavi-arm64-*.log 2>/dev/null | grep -v watchdog | head -n 1")
                 snap.latestLogPath = log
                 if !log.isEmpty {
-                    let fps = self.runShell("perl -pe 's/\\e\\[[0-9;]*m//g' '\(log)' | sed -n 's/.*metal frame summary.* fps=\\([0-9.]*\\).*/\\1/p' | tail -n 1")
-                    snap.latestFPS = fps.isEmpty ? "—" : "\(fps) base"
+                    let fpsLine = self.runShell("perl -pe 's/\\e\\[[0-9;]*m//g' '\(log)' | grep 'metal frame summary' | tail -n 1")
+                    if !fpsLine.isEmpty {
+                        let fps = self.runShell("printf '%s' '\(fpsLine.replacingOccurrences(of: "'", with: ""))' | sed -n 's/.*fps=\\([0-9.]*\\).*/\\1/p'")
+                        snap.latestFPS = fps.isEmpty ? "—" : "\(fps) base"
+                        let sw = self.runShell("printf '%s' '\(fpsLine.replacingOccurrences(of: "'", with: ""))' | sed -n 's/.*swap=\\([0-9.]*\\).*/\\1/p'")
+                        snap.latestSwapMiB = sw.isEmpty ? "—" : "\(sw) MiB"
+                        let ge = self.runShell("printf '%s' '\(fpsLine.replacingOccurrences(of: "'", with: ""))' | sed -n 's/.*gpu_errors=\\([0-9]*\\).*/\\1/p'")
+                        snap.latestGpuErrors = Int(ge) ?? -1
+                    }
                 }
             }
 
@@ -1760,20 +2376,62 @@ final class LauncherState: ObservableObject {
             statusLine = "Mods missing — click Install Official Kerosene first, or toggle Load Mods off"
             return
         }
-        var args = [launcherPath, shouldUseMods ? "--mods" : "--no-mods", p.fgFlag]
+        let fgOverrideFlag: String = {
+            if picUseCustom {
+                switch picFrameGen {
+                case "off": return "--no-fg"
+                case "2x": return "--fg2"
+                case "3x": return "--fg3"
+                case "4x": return "--fg4"
+                default: return p.fgFlag
+                }
+            }
+            return p.fgFlag
+        }()
+        var args = [launcherPath, shouldUseMods ? "--mods" : "--no-mods", fgOverrideFlag]
         if skipIntro { args.append("--skip-intro") }
+        if picUseCustom {
+            args.append(picScreenMode == "fullscreen" ? "--fullscreen" : "--window")
+        }
         var envParts = [
             "WINMAC_GAME_DIR='\(gameDirPath)'",
             "WINMAC_GAME_EXE='\(gameExePath)'",
             "WINMAC_MODS_DIR='\(modsPath)'",
             "WINMAC_AMBIENT_FLOOR='\(p.shadowLift)'",
+            "WINMAC_PREWARM='\(picStartPrewarmed ? "auto" : "0")'",
         ]
-        if !p.upscaler.isEmpty { envParts.append("WINMAC_UPSCALER_MODE='\(p.upscaler)'") }
-        if !p.mipDrop.isEmpty { envParts.append("WINMAC_METAL_TEX_MIP_DROP='\(p.mipDrop)'") }
-        if !p.drawScale.isEmpty { envParts.append("WINMAC_DRAW_SCALE='\(p.drawScale)'") }
-        if !p.console.isEmpty { envParts.append("WINMAC_CONSOLE='\(p.console)'") }
-        if !p.output.isEmpty { envParts.append("WINMAC_OUTPUT='\(p.output)'") }
-        if !p.upscalerBackend.isEmpty { envParts.append("WINMAC_UPSCALER='\(p.upscalerBackend)'") }
+        if picUseCustom {
+            envParts.append("WINMAC_CONSOLE='\(picConsole)'")
+            envParts.append("WINMAC_OUTPUT='\(picOutput)'")
+            envParts.append("WINMAC_FSR4='\(picFSR4 ? "1" : "0")'")
+            envParts.append(String(format: "WINMAC_METALFX_SHARPNESS='%.2f'", picSharpness))
+            envParts.append(String(format: "WINMAC_DRAW_SCALE='%.2f'", picDrawDistance))
+            envParts.append(String(format: "WINMAC_CROWD_DENSITY='%.2f'", picPedestrians))
+            envParts.append(String(format: "WINMAC_TRAFFIC_DENSITY='%.2f'", picTraffic))
+            envParts.append("RAYS='\(picRayTracing ? "1" : "0")'")
+            envParts.append("WINMAC_HDR='\(picHDR ? "1" : "0")'")
+            envParts.append("WINMAC_FRAME_RATE='\(picFrameRateCap == 0 ? 120 : picFrameRateCap)'")
+            if picPerfDisplay == "macos" {
+                envParts.append("MTL_HUD_ENABLED='1'")
+                envParts.append("VICEMAC_FRAME_COUNTER='off'")
+            } else if picPerfDisplay == "off" {
+                envParts.append("MTL_HUD_ENABLED='0'")
+                envParts.append("VICEMAC_FRAME_COUNTER='off'")
+            } else {
+                envParts.append("MTL_HUD_ENABLED='0'")
+                envParts.append("VICEMAC_FRAME_COUNTER='on'")
+            }
+            if !p.upscaler.isEmpty { envParts.append("WINMAC_UPSCALER_MODE='\(p.upscaler)'") }
+            if !p.mipDrop.isEmpty { envParts.append("WINMAC_METAL_TEX_MIP_DROP='\(p.mipDrop)'") }
+            if !p.upscalerBackend.isEmpty { envParts.append("WINMAC_UPSCALER='\(p.upscalerBackend)'") }
+        } else {
+            if !p.upscaler.isEmpty { envParts.append("WINMAC_UPSCALER_MODE='\(p.upscaler)'") }
+            if !p.mipDrop.isEmpty { envParts.append("WINMAC_METAL_TEX_MIP_DROP='\(p.mipDrop)'") }
+            if !p.drawScale.isEmpty { envParts.append("WINMAC_DRAW_SCALE='\(p.drawScale)'") }
+            if !p.console.isEmpty { envParts.append("WINMAC_CONSOLE='\(p.console)'") }
+            if !p.output.isEmpty { envParts.append("WINMAC_OUTPUT='\(p.output)'") }
+            if !p.upscalerBackend.isEmpty { envParts.append("WINMAC_UPSCALER='\(p.upscalerBackend)'") }
+        }
         if let mingw = findMingwDir() { envParts.append("WINMAC_LLVM_MINGW='\(mingw)'") }
         if !repoPath.isEmpty { envParts.insert("WINMAC_REPO='\(repoPath)'", at: 0) }
         let shellCmd = "\(envParts.joined(separator: " ")) \(args.map { "'\($0)'" }.joined(separator: " "))"
@@ -1845,6 +2503,9 @@ final class LauncherState: ObservableObject {
             PaletteCommand(id: "launch", title: "Launch ViceMac", subtitle: "Start game with current preset & auto-detected exe", symbol: "play.fill") { self.launchGame() },
             PaletteCommand(id: "scan-game", title: "Rescan Game Files", subtitle: "Auto-find game_scarlett_master.exe & shaders.rpf", symbol: "sparkle.magnifyingglass") { self.scanForGame() },
             PaletteCommand(id: "browse-game", title: "Browse Game Folder / .exe…", subtitle: "Manually pick game_scarlett_master.exe", symbol: "folder") { self.browseForGame() },
+            PaletteCommand(id: "shaders-native", title: "Make Shaders Native (Pre-Translate)", subtitle: "GPU optimizer check + offline shader translation with ETA", symbol: "sparkles") { self.activeTab = "Shaders"; self.startShaderPrep(mode: "only") },
+            PaletteCommand(id: "shaders-prewarm", title: "Prewarm Metal Pipelines", subtitle: "Rebuild Metal pipeline library (e.g. after macOS update)", symbol: "flame.fill") { self.activeTab = "Shaders"; self.startShaderPrep(mode: "pipelines") },
+            PaletteCommand(id: "picture", title: "Open Picture & Graphics Settings", subtitle: "Sliders, FPS cap, HDR, Ray tracing, Screen & HUD", symbol: "slider.horizontal.3") { self.activeTab = "Picture" },
             PaletteCommand(id: "install-mods", title: "Install / Update Kerosene + ViceHook", subtitle: "1-click official release with SHA-256 verification", symbol: "arrow.down.circle.fill") { self.activeTab = "Mods"; self.installOfficialMods() },
             PaletteCommand(id: "import-mods", title: "Import Mod Zip / Folder…", subtitle: "Offline install into ~/Games/GTAVI_Mods", symbol: "square.and.arrow.down") { self.importModArchiveOrFolder() },
             PaletteCommand(id: "install-arm64", title: "Install ARM64 Wine (setup-arm64.sh)", subtitle: "Guided 1-click setup for GPTK 4.0 beta 4 + Native ARM64 Wine", symbol: "cpu.fill") { self.installArm64Wine() },
@@ -1875,23 +2536,63 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [state.theme.bgTop, state.theme.bgBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
+            // Liquid Glass translucent window backdrop + neon dusk orbs
+            if state.theme.isGlass {
+                GlassBackdropView(material: .hudWindow).ignoresSafeArea()
+                LinearGradient(
+                    colors: [state.theme.bgTop.opacity(0.68), state.theme.bgBottom.opacity(0.76)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                )
                 .ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                headerBar
-                if state.updateAvailable {
-                    updateBanner
+                GeometryReader { geo in
+                    Circle()
+                        .fill(state.theme.accentA.opacity(0.32))
+                        .frame(width: 340, height: 340)
+                        .blur(radius: 85)
+                        .position(x: geo.size.width * 0.14, y: geo.size.height * 0.16)
+                    Circle()
+                        .fill(state.theme.accentB.opacity(0.30))
+                        .frame(width: 360, height: 360)
+                        .blur(radius: 90)
+                        .position(x: geo.size.width * 0.88, y: geo.size.height * 0.82)
+                    Circle()
+                        .fill(Color(red: 0.55, green: 0.32, blue: 1.0).opacity(0.22))
+                        .frame(width: 260, height: 260)
+                        .blur(radius: 75)
+                        .position(x: geo.size.width * 0.52, y: geo.size.height * 0.44)
                 }
-                Divider().overlay(Color.white.opacity(0.08))
-                HStack(spacing: 0) {
-                    sidebar
-                    Divider().overlay(Color.white.opacity(0.08))
-                    mainPanel
-                }
-                Divider().overlay(Color.white.opacity(0.08))
-                footerBar
+                .allowsHitTesting(false)
+            } else {
+                LinearGradient(colors: [state.theme.bgTop, state.theme.bgBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .ignoresSafeArea()
             }
+
+            HStack(spacing: state.theme.isGlass ? 12 : 0) {
+                sidebar
+                if !state.theme.isGlass {
+                    Divider().overlay(Color.white.opacity(0.08))
+                }
+                VStack(spacing: 0) {
+                    headerBar
+                    if state.updateAvailable {
+                        updateBanner
+                    }
+                    if state.isCheckingGPU || state.isShaderPrepRunning {
+                        shaderProgressBanner
+                    }
+                    Divider().overlay(Color.white.opacity(state.theme.isGlass ? 0.12 : 0.08))
+                    mainPanel
+                    Divider().overlay(Color.white.opacity(state.theme.isGlass ? 0.10 : 0.08))
+                    footerBar
+                }
+                .background(state.theme.isGlass ? Color.white.opacity(0.03) : Color.clear)
+                .overlay(
+                    RoundedRectangle(cornerRadius: state.theme.isGlass ? 18 : 0)
+                        .stroke(state.theme.isGlass ? Color.white.opacity(0.14) : Color.clear, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: state.theme.isGlass ? 18 : 0))
+            }
+            .padding(state.theme.isGlass ? 12 : 0)
 
             if state.showPalette {
                 commandPaletteOverlay
@@ -1900,9 +2601,26 @@ struct ContentView: View {
                 memoryWarningOverlay(warn)
             }
         }
-        .frame(minWidth: 940, minHeight: 640)
+        .frame(minWidth: 1020, minHeight: 680)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             state.refreshTelemetry()
+            state.detectPreviousVersion()
+        }
+        .alert("Clear Shader Caches?", isPresented: $state.showClearCacheAlert) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear \(state.cacheTotalText)", role: .destructive) {
+                state.clearShaderCaches()
+            }
+        } message: {
+            Text("Removes compiled Metal & translated shader caches (\(state.cacheTotalText)). Your game files, mods, and saves are NOT touched. Next launch or 'Make native' will rebuild shaders.")
+        }
+        .alert("Go Back to ViceMac v\(state.previousVersion)?", isPresented: $state.showRollbackAlert) {
+            Button("Cancel", role: .cancel) {}
+            Button("Rollback & Restart") {
+                state.rollbackToPreviousVersion()
+            }
+        } message: {
+            Text("Replaces v\(state.currentVersion) with your saved backup of v\(state.previousVersion) and restarts ViceMac.app. Game files and saves stay untouched.")
         }
         .background(
             Button("") {
@@ -1914,17 +2632,116 @@ struct ContentView: View {
         )
     }
 
+    private func glassBorder(_ color: Color? = nil, radius: CGFloat = 14, width: CGFloat = 1) -> some View {
+        RoundedRectangle(cornerRadius: radius)
+            .stroke(
+                color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(
+                    LinearGradient(
+                        colors: [Color.white.opacity(state.theme.isGlass ? 0.28 : 0.11),
+                                 Color.white.opacity(state.theme.isGlass ? 0.08 : 0.06)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    )
+                ),
+                lineWidth: width
+            )
+    }
+
+    private var shaderProgressBanner: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                if state.isShaderPrepPaused {
+                    Image(systemName: "pause.circle.fill").foregroundColor(.orange)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+                Text(state.shaderPrepHeadline.isEmpty ? "Preparing shaders…" : state.shaderPrepHeadline)
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                if !state.shaderPrepETA.isEmpty {
+                    Text("• \(state.shaderPrepETA)")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundColor(state.theme.accentB)
+                }
+                Spacer()
+                if state.isShaderPrepRunning {
+                    Button {
+                        state.showShaderPrepLog.toggle()
+                        state.activeTab = "Shaders"
+                    } label: {
+                        Text("Log")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.85))
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(Color.white.opacity(0.10))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        state.togglePauseShaderPrep()
+                    } label: {
+                        Text(state.isShaderPrepPaused ? "Resume" : "Pause")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 4)
+                            .background(Color.white.opacity(0.14))
+                            .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 1))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        state.stopShaderPrep()
+                    } label: {
+                        Text("Stop")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(.red.opacity(0.95))
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(Color.red.opacity(0.14))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if let frac = state.shaderPrepFraction {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.12))
+                        Capsule().fill(state.theme.gradient)
+                            .frame(width: max(6, g.size.width * CGFloat(max(0, min(1, frac)))))
+                    }
+                }
+                .frame(height: 6)
+            } else {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .tint(state.theme.accentB)
+            }
+            if !state.shaderPrepSubtext.isEmpty {
+                Text(state.shaderPrepSubtext)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.62))
+                    .lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(state.theme.isGlass ? Color.white.opacity(0.08) : Color.black.opacity(0.25))
+        .overlay(Rectangle().frame(height: 1).foregroundColor(state.theme.accentB.opacity(0.28)), alignment: .bottom)
+    }
+
     private var headerBar: some View {
-        HStack(spacing: 14) {
-            Text("VICEMAC")
-                .font(.system(size: 20, weight: .black, design: .rounded))
-                .foregroundStyle(state.theme.gradient)
-            Text("16 GB Apple Silicon Studio")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(.white.opacity(0.65))
+        HStack(spacing: 12) {
+            Text(state.activeTab == "Home" ? "Ready to play" : state.activeTab)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundColor(.white.opacity(0.68))
             Text("• v\(state.currentVersion) (\(state.telemetry.repoCommit))")
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundColor(state.theme.accentB.opacity(0.9))
+                .foregroundColor(state.theme.accentB.opacity(0.92))
+            if state.telemetry.gpuCores > 0 {
+                Text("• \(state.telemetry.gpuName) · \(state.telemetry.gpuCores) cores")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.55))
+            }
             Spacer()
             Button {
                 state.checkForAppUpdate(silent: false)
@@ -1938,89 +2755,178 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .help("Check for ViceMac.app updates")
-            Button {
-                state.paletteQuery = ""
-                state.showPalette = true
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                    Text("Search…")
-                    Text("⌘K").font(.system(size: 10, design: .monospaced)).opacity(0.7)
-                }
-                .font(.system(size: 12))
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(Color.white.opacity(0.08))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-            }
-            .buttonStyle(.plain)
-            .foregroundColor(.white.opacity(0.85))
 
             Picker("", selection: $state.theme) {
                 ForEach(ViceTheme.allCases) { t in Text(t.rawValue).tag(t) }
             }
             .pickerStyle(.menu)
-            .frame(width: 138)
+            .frame(width: 158)
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.vertical, 11)
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(["Setup", "Home", "Mods", "Tools"], id: \.self) { tab in
-                Button {
-                    state.activeTab = tab
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: tab == "Setup" ? "checklist" : tab == "Home" ? "play.rectangle.fill" : tab == "Mods" ? "puzzlepiece.extension.fill" : "wrench.and.screwdriver.fill")
-                        Text(tab).font(.system(size: 13, weight: .semibold))
-                        Spacer()
-                        if tab == "Setup" && !state.allSetupReady {
-                            Text("\(state.setupStepsDone)/5")
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                .foregroundColor(.black)
-                                .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(Color.orange)
-                                .clipShape(Capsule())
-                        } else if tab == "Mods" && !state.telemetry.allModsReady {
-                            Circle().fill(Color.orange).frame(width: 7, height: 7)
-                        }
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 9)
-                    .background(state.activeTab == tab ? state.theme.accentA.opacity(0.22) : Color.clear)
-                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(state.activeTab == tab ? state.theme.accentA.opacity(0.55) : Color.clear, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 9))
+        let tabs: [(String, String)] = [
+            ("Home", "play.fill"),
+            ("Picture", "display"),
+            ("Shaders", "sparkles"),
+            ("Setup", "checklist"),
+            ("Mods", "puzzlepiece.extension.fill"),
+            ("Tools", "wrench.and.screwdriver.fill"),
+        ]
+        return VStack(alignment: .leading, spacing: 10) {
+            // Brand header (matches Liquid Glass preview)
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9)
+                        .fill(state.theme.gradient)
+                        .frame(width: 28, height: 28)
+                        .shadow(color: state.theme.accentA.opacity(0.45), radius: 8)
+                    Text("V")
+                        .font(.system(size: 16, weight: .black, design: .rounded))
+                        .foregroundColor(Color(red: 0.04, green: 0.03, blue: 0.08))
                 }
-                .buttonStyle(.plain)
-                .foregroundColor(state.activeTab == tab ? .white : .white.opacity(0.68))
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("ViceMac")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(.white)
+                    Text("v\(state.currentVersion)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.48))
+                }
             }
+            .padding(.horizontal, 4)
+            .padding(.top, 12)
+
+            // Search button
+            Button {
+                state.paletteQuery = ""
+                state.showPalette = true
+            } label: {
+                HStack {
+                    Image(systemName: "magnifyingglass").font(.system(size: 11))
+                    Text("Search").font(.system(size: 12))
+                    Spacer()
+                    Text("⌘K").font(.system(size: 10, design: .monospaced)).opacity(0.65)
+                }
+                .foregroundColor(.white.opacity(0.58))
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.white.opacity(0.06))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white.opacity(0.10), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+            }
+            .buttonStyle(.plain)
+
+            // Nav items
+            VStack(spacing: 3) {
+                ForEach(tabs, id: \.0) { tab, icon in
+                    let active = state.activeTab == tab
+                    Button {
+                        state.activeTab = tab
+                    } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: icon).font(.system(size: 12)).frame(width: 16)
+                            Text(tab).font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                            Spacer()
+                            if tab == "Setup" && !state.allSetupReady {
+                                Text("\(state.setupStepsDone)/5")
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundColor(.black)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Color.orange)
+                                    .clipShape(Capsule())
+                            } else if tab == "Mods" && !state.telemetry.allModsReady {
+                                Circle().fill(Color.orange).frame(width: 7, height: 7)
+                            } else if tab == "Shaders" && (state.isShaderPrepRunning || state.isCheckingGPU) {
+                                Circle().fill(state.theme.accentB).frame(width: 7, height: 7)
+                            }
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(active ? Color.white.opacity(state.theme.isGlass ? 0.14 : 0.12) : Color.clear)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(active ? Color.white.opacity(state.theme.isGlass ? 0.24 : 0.16) : Color.clear, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundColor(active ? .white : .white.opacity(0.68))
+                }
+            }
+
             Spacer()
-            VStack(alignment: .leading, spacing: 6) {
-                Text("HOTKEYS").font(.system(size: 10, weight: .bold)).foregroundColor(.white.opacity(0.45))
-                Text("F9   Cycle HUD").font(.system(size: 11, design: .monospaced)).foregroundColor(.white.opacity(0.75))
-                Text("F10  Live Menu").font(.system(size: 11, design: .monospaced)).foregroundColor(.white.opacity(0.75))
-                Text("⌘K   Search").font(.system(size: 11, design: .monospaced)).foregroundColor(.white.opacity(0.75))
+
+            // Live GPU / Memory / Thermal gauges (matches Liquid Glass preview)
+            VStack(alignment: .leading, spacing: 8) {
+                gaugeRow("GPU",
+                         state.telemetry.gpuCores > 0 ? "\(state.telemetry.gpuName.replacingOccurrences(of: "Apple ", with: "")) · \(state.telemetry.gpuCores)c" : state.telemetry.gpuName.replacingOccurrences(of: "Apple ", with: ""),
+                         fraction: state.isShaderPrepRunning ? 0.85 : 0.24,
+                         fill: AnyShapeStyle(state.theme.accentB))
+                gaugeRow("Memory",
+                         state.telemetry.ramUsedGB > 0 ? String(format: "%.1f / %.0f GB", state.telemetry.ramUsedGB, state.telemetry.ramTotalGB) : state.telemetry.ramGB,
+                         fraction: state.telemetry.ramTotalGB > 0 ? min(1, state.telemetry.ramUsedGB / state.telemetry.ramTotalGB) : 0.4,
+                         fill: AnyShapeStyle(LinearGradient(colors: [state.theme.accentB, state.theme.accentA], startPoint: .leading, endPoint: .trailing)))
+                let thermColor: Color = state.telemetry.thermalLevel == 0 ? .green : (state.telemetry.thermalLevel == 1 ? .yellow : .red)
+                gaugeRow("Thermal",
+                         state.telemetry.thermal.components(separatedBy: " ").first ?? "Nominal",
+                         fraction: state.telemetry.thermalLevel == 0 ? 0.22 : (state.telemetry.thermalLevel == 1 ? 0.55 : 0.88),
+                         fill: AnyShapeStyle(thermColor))
             }
             .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.white.opacity(0.04))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .background(Color.white.opacity(state.theme.isGlass ? 0.06 : 0.04))
+            .overlay(glassBorder(radius: 12))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("F9 HUD  •  F10 Menu  •  ⌘K")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.45))
+            }
+            .padding(.horizontal, 4)
         }
-        .padding(14)
-        .frame(width: 175)
+        .padding(12)
+        .frame(width: 212)
+        .background(
+            state.theme.isGlass
+                ? AnyShapeStyle(LinearGradient(colors: [Color.white.opacity(0.11), Color.white.opacity(0.04)], startPoint: .top, endPoint: .bottom))
+                : AnyShapeStyle(Color.clear)
+        )
+        .overlay(state.theme.isGlass ? AnyView(glassBorder(radius: 18)) : AnyView(EmptyView()))
+        .clipShape(RoundedRectangle(cornerRadius: state.theme.isGlass ? 18 : 0))
+    }
+
+    private func gaugeRow(_ label: String, _ value: String, fraction: Double, fill: AnyShapeStyle) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(label).font(.system(size: 10.5)).foregroundColor(.white.opacity(0.6))
+                Spacer()
+                Text(value).font(.system(size: 10, design: .monospaced)).foregroundColor(.white.opacity(0.9)).lineLimit(1)
+            }
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.10))
+                    Capsule().fill(fill).frame(width: max(6, g.size.width * CGFloat(max(0.05, min(1, fraction)))))
+                }
+            }
+            .frame(height: 4)
+        }
     }
 
     private var mainPanel: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                telemetryStrip
                 if state.activeTab == "Setup" {
+                    telemetryStrip
                     setupTab
                 } else if state.activeTab == "Home" {
                     homeTab
+                } else if state.activeTab == "Picture" {
+                    pictureTab
+                } else if state.activeTab == "Shaders" {
+                    shadersTab
                 } else if state.activeTab == "Mods" {
+                    telemetryStrip
                     modsTab
                 } else {
+                    telemetryStrip
                     toolsTab
                 }
             }
@@ -2365,115 +3271,510 @@ struct ContentView: View {
         .clipShape(RoundedRectangle(cornerRadius: 11))
     }
 
+    private var viceWatermark: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            Path { p in
+                p.move(to: CGPoint(x: w * 0.11, y: h * 0.14))
+                p.addLine(to: CGPoint(x: w * 0.35, y: h * 0.14))
+                p.addLine(to: CGPoint(x: w * 0.50, y: h * 0.56))
+                p.addLine(to: CGPoint(x: w * 0.65, y: h * 0.14))
+                p.addLine(to: CGPoint(x: w * 0.89, y: h * 0.14))
+                p.addLine(to: CGPoint(x: w * 0.61, y: h * 0.90))
+                p.addLine(to: CGPoint(x: w * 0.39, y: h * 0.90))
+                p.closeSubpath()
+            }
+            .fill(LinearGradient(colors: [Color(red: 0.24, green: 0.26, blue: 0.34).opacity(0.55),
+                                          state.theme.accentA.opacity(0.62)],
+                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay(
+                Path { p in
+                    p.move(to: CGPoint(x: w * 0.11, y: h * 0.14))
+                    p.addLine(to: CGPoint(x: w * 0.35, y: h * 0.14))
+                    p.addLine(to: CGPoint(x: w * 0.50, y: h * 0.56))
+                    p.addLine(to: CGPoint(x: w * 0.65, y: h * 0.14))
+                    p.addLine(to: CGPoint(x: w * 0.89, y: h * 0.14))
+                    p.addLine(to: CGPoint(x: w * 0.61, y: h * 0.90))
+                    p.addLine(to: CGPoint(x: w * 0.39, y: h * 0.90))
+                    p.closeSubpath()
+                }
+                .stroke(LinearGradient(colors: [Color.white.opacity(0.32), state.theme.accentB.opacity(0.45)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.5)
+            )
+            .shadow(color: state.theme.accentA.opacity(0.22), radius: 32, y: 12)
+        }
+        .frame(width: 210, height: 210)
+        .allowsHitTesting(false)
+    }
+
     private var homeTab: some View {
         VStack(alignment: .leading, spacing: 14) {
-            gameLocationCard
-            runtimeLocationCard
-            HStack {
-                Text("Performance Presets").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
-                Spacer()
-                Text("Auto Profile: \(state.autoProfileLabel)")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundColor(state.theme.accentB.opacity(0.95))
+            // Hero Play Canvas with giant translucent V watermark (matches Liquid Glass preview)
+            ZStack(alignment: .topTrailing) {
+                viceWatermark.offset(x: -6, y: -8).opacity(state.theme.isGlass ? 0.92 : 0.45)
+
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(state.allSetupReady ? "Ready to play" : "Finish setup to play")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundColor(.white.opacity(0.62))
+                        Text("Vice City")
+                            .font(.system(size: 40, weight: .heavy, design: .rounded))
+                            .foregroundColor(.white)
+                    }
+                    .padding(.top, 12)
+
+                    HStack(spacing: 14) {
+                        Button {
+                            state.launchGame()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "play.fill").font(.system(size: 13))
+                                Text("Play").font(.system(size: 14.5, weight: .bold))
+                            }
+                            .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.07))
+                            .padding(.horizontal, 28).padding(.vertical, 10)
+                            .background(state.theme.isGlass ? AnyShapeStyle(Color.white.opacity(0.95)) : AnyShapeStyle(state.theme.gradient))
+                            .clipShape(Capsule())
+                            .shadow(color: Color.white.opacity(state.theme.isGlass ? 0.22 : 0.08), radius: 14, y: 4)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            state.activeTab = "Picture"
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(.white.opacity(0.88))
+                                .frame(width: 38, height: 38)
+                                .background(Color.white.opacity(0.10))
+                                .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open Picture settings")
+
+                        Toggle("Mods", isOn: $state.useMods)
+                            .toggleStyle(.switch)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundColor(.white.opacity(0.84))
+                        Toggle("Skip intro", isOn: $state.skipIntro)
+                            .toggleStyle(.switch)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundColor(.white.opacity(0.84))
+                        Spacer()
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 6)
             }
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+
+            // Segmented glass capsule preset bar
+            HStack(spacing: 3) {
                 ForEach(allPresets) { preset in
                     let active = state.selectedPreset.id == preset.id
                     Button {
                         state.selectedPreset = preset
                     } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(preset.title).font(.system(size: 14, weight: .bold)).foregroundColor(.white)
-                                Spacer()
-                                Text(preset.badge)
-                                    .font(.system(size: 10, weight: .heavy, design: .monospaced))
-                                    .foregroundColor(.black)
-                                    .padding(.horizontal, 7).padding(.vertical, 3)
-                                    .background(active ? state.theme.gradient : LinearGradient(colors: [Color.white.opacity(0.7), Color.white.opacity(0.5)], startPoint: .leading, endPoint: .trailing))
-                                    .clipShape(Capsule())
-                            }
-                            Text(preset.subtitle).font(.system(size: 11.5)).foregroundColor(.white.opacity(0.68))
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(active ? state.theme.accentA.opacity(0.14) : state.theme.cardBg)
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(active ? state.theme.accentA.opacity(0.85) : Color.white.opacity(0.09), lineWidth: active ? 1.5 : 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        Text(preset.title.replacingOccurrences(of: " (Auto)", with: "").replacingOccurrences(of: " (M1/Air)", with: ""))
+                            .font(.system(size: 12, weight: active ? .semibold : .medium))
+                            .foregroundColor(active ? .white : .white.opacity(0.68))
+                            .padding(.horizontal, 13).padding(.vertical, 6)
+                            .background(
+                                active
+                                    ? AnyShapeStyle(LinearGradient(colors: [state.theme.accentA.opacity(0.32), state.theme.accentB.opacity(0.24)],
+                                                                   startPoint: .topLeading, endPoint: .bottomTrailing))
+                                    : AnyShapeStyle(Color.clear)
+                            )
+                            .overlay(Capsule().stroke(active ? Color.white.opacity(0.30) : Color.clear, lineWidth: 1))
+                            .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
             }
+            .padding(4)
+            .background(Color.white.opacity(state.theme.isGlass ? 0.08 : 0.05))
+            .overlay(Capsule().stroke(Color.white.opacity(state.theme.isGlass ? 0.16 : 0.10), lineWidth: 1))
+            .clipShape(Capsule())
 
-            HStack(spacing: 20) {
-                Toggle("Load Mods (ViceHook / Kerosene)", isOn: $state.useMods)
-                    .toggleStyle(.switch)
-                    .foregroundColor(.white.opacity(0.9))
-                Toggle("Skip Intro", isOn: $state.skipIntro)
-                    .toggleStyle(.switch)
-                    .foregroundColor(.white.opacity(0.9))
-                Spacer()
-                if !state.telemetry.allModsReady {
-                    Button {
-                        state.activeTab = "Mods"
-                    } label: {
-                        Label("Install Mods", systemImage: "arrow.down.circle.fill")
-                            .font(.system(size: 11.5, weight: .bold))
-                            .foregroundColor(.orange)
-                    }
-                    .buttonStyle(.plain)
-                }
+            // Show quick setup banners only when something needs attention
+            if state.gameExePath.isEmpty || !state.repoReady {
+                gameLocationCard
             }
-            .padding(12)
-            .background(state.theme.cardBg)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-
-            HStack(spacing: 10) {
-                Image(systemName: "flame.fill").font(.system(size: 14)).foregroundColor(state.theme.accentB)
-                Text("First launch warms up GPU shader pipelines (2–6 min, black screen / fps=0 at first is normal). Keep Terminal open — later launches start fast! Auto-tunes for M1/M2, Air & M5.")
-                    .font(.system(size: 11))
-                    .foregroundColor(.white.opacity(0.75))
-                Spacer()
+            if !state.arm64WineReady || state.useRosettaFallback {
+                runtimeLocationCard
             }
-            .padding(10)
-            .background(state.theme.accentB.opacity(0.08))
-            .overlay(RoundedRectangle(cornerRadius: 9).stroke(state.theme.accentB.opacity(0.28), lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 9))
 
+            // 3 Liquid Glass summary cards (Graphics, Last session, Shaders & Mods)
             HStack(spacing: 12) {
-                Button {
-                    state.launchGame()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "play.fill")
-                        Text("LAUNCH \(state.selectedPreset.title.uppercased())")
-                            .font(.system(size: 13.5, weight: .black))
-                    }
-                    .foregroundColor(.black)
-                    .padding(.horizontal, 26).padding(.vertical, 12)
-                    .background(state.theme.gradient)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                summaryCard(icon: "display", iconBg: Color(red: 0.36, green: 0.55, blue: 1.0).opacity(0.28),
+                            iconColor: Color(red: 0.65, green: 0.78, blue: 1.0),
+                            title: "Graphics", actionLabel: "Adjust ›",
+                            headline: state.picUseCustom ? "Custom Picture" : state.selectedPreset.title.replacingOccurrences(of: " (Auto)", with: ""),
+                            line1: state.picUseCustom
+                                ? "\(state.picConsole == "series-x" ? "Series X" : "Series S") • \(state.picOutput) • Cap \(state.picFrameRateCap == 0 ? "∞" : "\(state.picFrameRateCap)")"
+                                : state.selectedPreset.subtitle,
+                            line2: state.autoProfileLabel) {
+                    state.activeTab = "Picture"
                 }
-                .buttonStyle(.plain)
 
-                Button { state.runUpdate() } label: {
-                    Label("Update (Keep Cache)", systemImage: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .padding(.horizontal, 14).padding(.vertical, 12)
-                        .background(Color.white.opacity(0.08))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                summaryCard(icon: "clock", iconBg: Color.orange.opacity(0.25), iconColor: Color.yellow,
+                            title: "Last session", actionLabel: "Logs ›",
+                            headline: state.telemetry.latestFPS == "—" ? "No run yet" : state.telemetry.latestFPS,
+                            line1: "Swap \(state.telemetry.latestSwapMiB) • \(state.telemetry.latestGpuErrors >= 0 ? "\(state.telemetry.latestGpuErrors) GPU errors" : "Ready")",
+                            line2: "Chip: \(state.telemetry.gpuName)\(state.telemetry.gpuCores > 0 ? " · \(state.telemetry.gpuCores) cores" : "")") {
+                    state.openLatestLog()
                 }
-                .buttonStyle(.plain).foregroundColor(.white)
 
-                Button { state.createBugReport() } label: {
-                    Label("Bug Report .zip", systemImage: "ladybug.fill")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .padding(.horizontal, 14).padding(.vertical, 12)
-                        .background(Color.white.opacity(0.08))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                summaryCard(icon: "sparkles", iconBg: Color.green.opacity(0.22), iconColor: Color.green,
+                            title: "Shaders & Mods", actionLabel: "Details ›",
+                            headline: state.cacheTotalBytes > 0 ? "\(state.cacheTotalText) cached" : "Not prebuilt",
+                            line1: "Kerosene \(state.telemetry.keroseneVersion)",
+                            line2: state.telemetry.storageHookSafe ? "xinput1_4.dll • storage_hook=0" : (state.telemetry.allModsReady ? "All mods verified" : "Open Mods to install")) {
+                    state.activeTab = "Shaders"
                 }
-                .buttonStyle(.plain).foregroundColor(.white)
             }
+
+            // 2x3 Ready Check card
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 14) {
+                    Text("Ready check").font(.system(size: 12.5, weight: .bold)).foregroundColor(.white)
+                    Button("Make Native") { state.activeTab = "Shaders"; state.startShaderPrep(mode: "only") }
+                        .buttonStyle(.plain).font(.system(size: 11.5)).foregroundColor(state.theme.accentB)
+                    Button("Update Repo") { state.runUpdate() }
+                        .buttonStyle(.plain).font(.system(size: 11.5)).foregroundColor(.white.opacity(0.58))
+                    Button("Bug Report .zip") { state.createBugReport() }
+                        .buttonStyle(.plain).font(.system(size: 11.5)).foregroundColor(.white.opacity(0.58))
+                    Spacer()
+                    if state.telemetry.ramTotalGB <= 18 && (state.selectedPreset.console == "series-x" || (state.picUseCustom && state.picConsole == "series-x")) {
+                        Text("Series X: 24 GB ideal")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(.orange)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.orange.opacity(0.15))
+                            .clipShape(Capsule())
+                    }
+                }
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                    readyTick("Game", state.gameExePath.isEmpty ? "Not found" : "Auto-detected", ok: !state.gameExePath.isEmpty)
+                    readyTick("Engine", state.arm64WineReady ? "ARM64 Wine 12" : (state.rosettaWineReady ? "Rosetta Wine" : "Missing"), ok: state.arm64WineReady || state.rosettaWineReady)
+                    readyTick("Memory", state.skipMemoryWarning ? "Guard off" : "RAM Guard ready", ok: !state.skipMemoryWarning)
+                    readyTick("Setup", "\(state.setupStepsDone)/5 complete", ok: state.allSetupReady)
+                    readyTick("Mods", state.telemetry.allModsReady ? "SHA-256 verified" : (state.useMods ? "Missing files" : "Off"), ok: state.telemetry.allModsReady || !state.useMods)
+                    readyTick("Saves", "Preserved on update", ok: true)
+                }
+            }
+            .padding(15)
+            .background(state.theme.cardBg)
+            .overlay(glassBorder(radius: 16))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+        }
+    }
+
+    private func summaryCard(icon: String, iconBg: Color, iconColor: Color, title: String, actionLabel: String,
+                             headline: String, line1: String, line2: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(iconColor)
+                        .frame(width: 22, height: 22)
+                        .background(iconBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    Text(title).font(.system(size: 12, weight: .medium)).foregroundColor(.white.opacity(0.78))
+                    Spacer()
+                    Text(actionLabel).font(.system(size: 11)).foregroundColor(.white.opacity(0.55))
+                }
+                Text(headline).font(.system(size: 15.5, weight: .bold)).foregroundColor(.white).lineLimit(1)
+                Text(line1).font(.system(size: 11)).foregroundColor(.white.opacity(0.62)).lineLimit(1)
+                Text(line2).font(.system(size: 10.5)).foregroundColor(.white.opacity(0.42)).lineLimit(1)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(state.theme.cardBg)
+            .overlay(glassBorder(radius: 16))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func readyTick(_ title: String, _ sub: String, ok: Bool) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .font(.system(size: 14))
+                .foregroundColor(ok ? .green : .orange)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
+                Text(sub).font(.system(size: 10.5)).foregroundColor(.white.opacity(0.55)).lineLimit(1)
+            }
+            Spacer()
+        }
+    }
+
+    private var pictureTab: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Picture & Performance Controls").font(.system(size: 16, weight: .bold)).foregroundColor(.white)
+                    Text("Overrides preset values when Custom Picture is ON — saved automatically across launches.")
+                        .font(.system(size: 11.5)).foregroundColor(.white.opacity(0.62))
+                }
+                Spacer()
+                Toggle("Use Custom Picture", isOn: $state.picUseCustom)
+                    .toggleStyle(.switch)
+                    .foregroundColor(.white)
+                Button("Reset to Preset") { state.resetPictureToPreset() }.buttonStyle(.bordered)
+            }
+
+            HStack(alignment: .top, spacing: 12) {
+                // Size, Upscaler & Console
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Size & Console").font(.system(size: 13.5, weight: .bold)).foregroundColor(state.theme.accentB)
+                    HStack {
+                        Text("Console profile").font(.system(size: 12)).foregroundColor(.white.opacity(0.8))
+                        Spacer()
+                        pillChoice("Series S", active: state.picConsole == "series-s") { state.picConsole = "series-s"; state.picUseCustom = true }
+                        pillChoice("Series X", active: state.picConsole == "series-x") { state.picConsole = "series-x"; state.picUseCustom = true }
+                    }
+                    if state.picConsole == "series-x" && state.telemetry.ramTotalGB <= 18 {
+                        Text("Series X uses more memory (24 GB ideal; works at 1080p on 16 GB with tighter swap headroom).")
+                            .font(.system(size: 10.5)).foregroundColor(.orange)
+                    }
+                    HStack {
+                        Text("Output").font(.system(size: 12)).foregroundColor(.white.opacity(0.8))
+                        Spacer()
+                        pillChoice("1080p", active: state.picOutput == "1920x1080") { state.picOutput = "1920x1080"; state.picUseCustom = true }
+                        pillChoice("1440p", active: state.picOutput == "2560x1440") { state.picOutput = "2560x1440"; state.picUseCustom = true }
+                    }
+                    Toggle("FSR 4 Upscaler (off = MetalFX Temporal)", isOn: Binding(get: { state.picFSR4 }, set: { state.picFSR4 = $0; state.picUseCustom = true }))
+                        .toggleStyle(.switch).font(.system(size: 12)).foregroundColor(.white.opacity(0.88))
+                    sliderRow("Sharpness", value: Binding(get: { state.picSharpness }, set: { state.picSharpness = $0; state.picUseCustom = true }), range: 0.0...1.0, fmt: "%.2f")
+                }
+                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(state.theme.cardBg).overlay(glassBorder(radius: 15)).clipShape(RoundedRectangle(cornerRadius: 15))
+
+                // World density sliders
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("World").font(.system(size: 13.5, weight: .bold)).foregroundColor(state.theme.accentA)
+                    sliderRow("Draw distance", value: Binding(get: { state.picDrawDistance }, set: { state.picDrawDistance = $0; state.picUseCustom = true }), range: 0.35...1.00, fmt: "%.0f%%", scale: 100)
+                    sliderRow("Pedestrians", value: Binding(get: { state.picPedestrians }, set: { state.picPedestrians = $0; state.picUseCustom = true }), range: 0.20...1.00, fmt: "%.0f%%", scale: 100)
+                    sliderRow("Traffic", value: Binding(get: { state.picTraffic }, set: { state.picTraffic = $0; state.picUseCustom = true }), range: 0.20...1.00, fmt: "%.0f%%", scale: 100)
+                    Text("Lower crowds & traffic reduce CPU cost on 16 GB / M1–M2 / MacBook Air.")
+                        .font(.system(size: 10.5)).foregroundColor(.white.opacity(0.55))
+                }
+                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(state.theme.cardBg).overlay(glassBorder(radius: 15)).clipShape(RoundedRectangle(cornerRadius: 15))
+            }
+
+            HStack(alignment: .top, spacing: 12) {
+                // Frame rate & FG
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Frame Rate & Generation").font(.system(size: 13.5, weight: .bold)).foregroundColor(state.theme.accentB)
+                    HStack(spacing: 6) {
+                        Text("Cap").font(.system(size: 12)).foregroundColor(.white.opacity(0.8))
+                        Spacer()
+                        ForEach([(30, "30"), (40, "40"), (60, "60"), (0, "No limit")], id: \.0) { v, label in
+                            pillChoice(label, active: state.picFrameRateCap == v) { state.picFrameRateCap = v; state.picUseCustom = true }
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        Text("Frame Gen").font(.system(size: 12)).foregroundColor(.white.opacity(0.8))
+                        Spacer()
+                        ForEach([("auto", "Preset"), ("off", "Off"), ("2x", "2×"), ("3x", "3×"), ("4x", "4×")], id: \.0) { v, label in
+                            pillChoice(label, active: state.picFrameGen == v) { state.picFrameGen = v; state.picUseCustom = true }
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        Text("Display HUD").font(.system(size: 12)).foregroundColor(.white.opacity(0.8))
+                        Spacer()
+                        ForEach([("off", "Off"), ("macos", "macOS"), ("winmac", "WinMac")], id: \.0) { v, label in
+                            pillChoice(label, active: state.picPerfDisplay == v) { state.picPerfDisplay = v; state.picUseCustom = true }
+                        }
+                    }
+                }
+                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(state.theme.cardBg).overlay(glassBorder(radius: 15)).clipShape(RoundedRectangle(cornerRadius: 15))
+
+                // Lighting & Window
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Lighting & Display").font(.system(size: 13.5, weight: .bold)).foregroundColor(state.theme.accentA)
+                    Toggle("Ray tracing (M3+ · lower FPS & more heat)", isOn: Binding(get: { state.picRayTracing }, set: { state.picRayTracing = $0; state.picUseCustom = true }))
+                        .toggleStyle(.switch).font(.system(size: 12)).foregroundColor(.white.opacity(0.88))
+                    Toggle("HDR10 output (for HDR / XDR displays)", isOn: Binding(get: { state.picHDR }, set: { state.picHDR = $0; state.picUseCustom = true }))
+                        .toggleStyle(.switch).font(.system(size: 12)).foregroundColor(.white.opacity(0.88))
+                    HStack(spacing: 6) {
+                        Text("Screen").font(.system(size: 12)).foregroundColor(.white.opacity(0.8))
+                        Spacer()
+                        pillChoice("Window", active: state.picScreenMode == "window") { state.picScreenMode = "window"; state.picUseCustom = true }
+                        pillChoice("Full screen (Game Mode)", active: state.picScreenMode == "fullscreen") { state.picScreenMode = "fullscreen"; state.picUseCustom = true }
+                    }
+                }
+                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(state.theme.cardBg).overlay(glassBorder(radius: 15)).clipShape(RoundedRectangle(cornerRadius: 15))
+            }
+        }
+    }
+
+    private func pillChoice(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5, weight: active ? .bold : .medium))
+                .foregroundColor(active ? .black : .white.opacity(0.78))
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(active ? AnyShapeStyle(state.theme.gradient) : AnyShapeStyle(Color.white.opacity(0.08)))
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, fmt: String, scale: Double = 1.0) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(title).font(.system(size: 12)).foregroundColor(.white.opacity(0.82))
+                Spacer()
+                Text(String(format: fmt, value.wrappedValue * scale))
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .foregroundColor(.white)
+            }
+            Slider(value: value, in: range).tint(state.theme.accentB)
+        }
+    }
+
+    private var shadersTab: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Shaders for This Mac").font(.system(size: 16, weight: .bold)).foregroundColor(.white)
+                    Text("Verifies Metal optimizer accuracy on your GPU cores, then translates shaders offline with live ETA & Pause/Resume.")
+                        .font(.system(size: 11.5)).foregroundColor(.white.opacity(0.62))
+                }
+                Spacer()
+                Toggle("Start prewarmed", isOn: $state.picStartPrewarmed)
+                    .toggleStyle(.switch)
+                    .font(.system(size: 12))
+                    .foregroundColor(.white.opacity(0.88))
+            }
+
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Prepare Ahead of Play").font(.system(size: 13.5, weight: .bold)).foregroundColor(state.theme.accentB)
+                    Text(state.hasShadersRpf
+                         ? "shaders.rpf detected — click Make native once per Mac so gameplay doesn't stutter while translating."
+                         : "No shaders.rpf found beside your game executable yet. Finish Setup Step 4 first.")
+                        .font(.system(size: 11.5)).foregroundColor(.white.opacity(0.68))
+                    HStack(spacing: 10) {
+                        Button {
+                            state.startShaderPrep(mode: "only")
+                        } label: {
+                            Label("Make native", systemImage: "sparkles")
+                                .font(.system(size: 12.5, weight: .bold))
+                                .foregroundColor(.black)
+                                .padding(.horizontal, 16).padding(.vertical, 8)
+                                .background(state.theme.gradient)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(state.isShaderPrepRunning || state.isCheckingGPU || !state.hasShadersRpf)
+
+                        Button("Prewarm pipelines") { state.startShaderPrep(mode: "pipelines") }
+                            .buttonStyle(.bordered)
+                            .disabled(state.isShaderPrepRunning || state.isCheckingGPU || !state.hasShadersRpf)
+
+                        Button("Recent only") { state.startShaderPrep(mode: "recent") }
+                            .buttonStyle(.bordered)
+                            .disabled(state.isShaderPrepRunning || state.isCheckingGPU || !state.hasShadersRpf)
+                    }
+                    if !state.lastShaderPrepSummary.isEmpty {
+                        Text("Last run: \(state.lastShaderPrepSummary)")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundColor(.green.opacity(0.9))
+                    }
+                }
+                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(state.theme.cardBg).overlay(glassBorder(radius: 15)).clipShape(RoundedRectangle(cornerRadius: 15))
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("GPU Chip & Optimizer Check").font(.system(size: 13.5, weight: .bold)).foregroundColor(state.theme.accentA)
+                    HStack(spacing: 8) {
+                        Image(systemName: state.gpuCheckPassed == true ? "checkmark.shield.fill" : (state.gpuCheckPassed == false ? "xmark.shield.fill" : "cpu"))
+                            .foregroundColor(state.gpuCheckPassed == true ? .green : (state.gpuCheckPassed == false ? .red : state.theme.accentB))
+                        Text(state.gpuCheckSummary)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundColor(.white.opacity(0.85))
+                    }
+                    Text("Compiles & verifies a 1,024-thread Metal kernel against the exact CPU bit pattern on \(state.telemetry.gpuName).")
+                        .font(.system(size: 11)).foregroundColor(.white.opacity(0.58))
+                    Button(state.isCheckingGPU ? "Checking GPU…" : "Run GPU Check Now") {
+                        state.verifyGPUOptimizer()
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(state.isCheckingGPU)
+                }
+                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(state.theme.cardBg).overlay(glassBorder(radius: 15)).clipShape(RoundedRectangle(cornerRadius: 15))
+            }
+
+            if !state.shaderPrepLogTail.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Shader Prep Log").font(.system(size: 12, weight: .bold)).foregroundColor(.white.opacity(0.85))
+                        Spacer()
+                        Button(state.showShaderPrepLog ? "Hide" : "Show") { state.showShaderPrepLog.toggle() }.buttonStyle(.bordered)
+                    }
+                    if state.showShaderPrepLog {
+                        ScrollView {
+                            Text(state.shaderPrepLogTail)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundColor(.white.opacity(0.82))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                        }
+                        .frame(height: 130)
+                        .background(Color.black.opacity(0.45))
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                    }
+                }
+                .padding(12).background(state.theme.cardBg).overlay(glassBorder(radius: 13)).clipShape(RoundedRectangle(cornerRadius: 13))
+            }
+
+            // Cache breakdown & cleanup
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Shader Cache Storage (\(state.cacheTotalText))").font(.system(size: 13.5, weight: .bold)).foregroundColor(.white)
+                        Text("Clears obsolete shader caches safely — never touches game files, mods, or saves.")
+                            .font(.system(size: 11)).foregroundColor(.white.opacity(0.6))
+                    }
+                    Spacer()
+                    Button(state.isLoadingCache ? "Scanning…" : "Refresh") { state.refreshCacheSizes() }
+                        .buttonStyle(.bordered).disabled(state.isLoadingCache)
+                    Button("Clear Caches…") { state.showClearCacheAlert = true }
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                        .disabled(state.cacheTotalBytes == 0 || state.isShaderPrepRunning)
+                }
+                if state.cacheEntries.isEmpty {
+                    Text(state.isLoadingCache ? "Calculating cache sizes…" : "No shader cache folders found yet.")
+                        .font(.system(size: 11.5)).foregroundColor(.white.opacity(0.55))
+                } else {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                        ForEach(state.cacheEntries) { entry in
+                            HStack {
+                                Text(entry.name).font(.system(size: 11.5, design: .monospaced)).foregroundColor(.white.opacity(0.8))
+                                Spacer()
+                                Text(entry.sizeText).font(.system(size: 11.5, weight: .bold, design: .monospaced)).foregroundColor(state.theme.accentB)
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 7)
+                            .background(Color.white.opacity(0.05))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .background(state.theme.cardBg).overlay(glassBorder(radius: 15)).clipShape(RoundedRectangle(cornerRadius: 15))
         }
     }
 
@@ -2564,6 +3865,17 @@ struct ContentView: View {
             Text("Diagnostics & Files").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
             toolRow("Check for ViceMac.app Update", state.updateStatusText.isEmpty ? "Current version: v\(state.currentVersion) • Checks GitHub Releases and updates in-place." : state.updateStatusText, "arrow.down.app.fill") {
                 if state.updateAvailable { state.installAppUpdateInPlace() } else { state.checkForAppUpdate(silent: false) }
+            }
+            if !state.previousVersion.isEmpty {
+                toolRow("Go Back to Previous Version (v\(state.previousVersion))…",
+                        "Restores your backed-up ViceMac v\(state.previousVersion) and restarts safely. Saves & game files stay untouched.",
+                        "arrow.uturn.backward.circle.fill") {
+                    state.showRollbackAlert = true
+                }
+            }
+            toolRow("Manage Shader Caches (\(state.cacheTotalText))", "Inspect or safely clear compiled Metal & translated shader caches.", "internaldrive.fill") {
+                state.activeTab = "Shaders"
+                state.refreshCacheSizes()
             }
             toolRow("Install / Repair ARM64 Wine", "Runs tools/macos/setup-arm64.sh (for GPTK 4.0 beta 4 / Native ARM64 Wine).", "cpu.fill") { state.installArm64Wine() }
             toolRow("Install / Repair Rosetta Wine Fallback", "Runs ./setup.sh if you prefer Rosetta 2 / CrossOver Wine instead of ARM64.", "arrow.triangle.branch") { state.installRosettaWine() }

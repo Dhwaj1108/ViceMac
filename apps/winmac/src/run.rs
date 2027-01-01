@@ -858,6 +858,9 @@ pub fn run(
         crate::slot_lock::install(image.base(), image.info().size_of_image as usize);
         crate::rain_volume::install(image.base(), image.info().size_of_image as usize);
     }
+    // A third race: a reference that the title gives back twice (`WINMAC_REFERENCE_FIX=1`, from HybridMac 2d1ebf8).
+    // SAFETY: mapped title image; no title thread runs yet.
+    unsafe { crate::references::install(image.base()) };
     // The title's bone matrices with less work (`WINMAC_BONE_MATRICES=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     #[cfg(target_arch = "x86_64")]

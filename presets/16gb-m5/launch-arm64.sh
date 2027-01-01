@@ -41,6 +41,11 @@ while [ $# -gt 0 ]; do
     --test-seconds) TEST_SECONDS="${2:?--test-seconds requires integer seconds}"; shift 2 ;;
     --no-quit-apps) SKIP_QUIT_APPS=1; shift ;;
     --prewarm-recent) PREWARM_MODE="recent"; shift ;;
+    --prewarm-only) PREWARM_MODE="only"; shift ;;
+    --prewarm-pipelines) PREWARM_MODE="pipelines"; shift ;;
+    --prewarm-full) PREWARM_MODE="full"; shift ;;
+    --window) export WINMAC_APP=0; shift ;;
+    --fullscreen) export WINMAC_APP=1; shift ;;
     --skip-intro) export WINMAC_SKIP_INTRO=1; shift ;;
     --uncap) export WINMAC_FRAME_RATE=120; shift ;;
     --30fps) export WINMAC_FRAME_RATE=30; shift ;;
@@ -197,6 +202,8 @@ export WINMAC_METAL_TILE_KINDS="${WINMAC_METAL_TILE_KINDS:-1}"
 # Verified on 16 GB Apple M5 (Round 3): exact dead-bit removal (+0.4 to +0.6 real FPS, -0.4 to -0.95 ms GPU,
 # worst_ms 41 -> 34 ms, 0 GPU errors, 41-min drive playtest HEAT 0). Off on M1/M2 (untested).
 export WINMAC_SHADER_BITS="${WINMAC_SHADER_BITS:-1}"
+# Double-free reference race fix (ported from TheHandsomeShr3k/HybridMac 2d1ebf8, GPL-3.0): CPU-only, byte-verified.
+export WINMAC_REFERENCE_FIX="${WINMAC_REFERENCE_FIX:-1}"
 
 # Memory & streaming budget (16 GB unified memory)
 export WINMAC_METAL_GOVERNOR="${WINMAC_METAL_GOVERNOR:-1}"
@@ -341,10 +348,11 @@ hdr = off
 frame_counter = on
 EOF
 else
-  python3 - "$SETTINGS_INI" "$VICEMAC_FORCE_FG" <<'PY'
+  python3 - "$SETTINGS_INI" "$VICEMAC_FORCE_FG" "${VICEMAC_FRAME_COUNTER:-}" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 fg = sys.argv[2]
+fc = sys.argv[3]
 txt = p.read_text()
 def set_key(s, k, v):
     pat = rf"(?m)^\s*{re.escape(k)}\s*=.*$"
@@ -352,7 +360,10 @@ def set_key(s, k, v):
     return re.sub(pat, rep, s) if re.search(pat, s) else s + f"\n{rep}\n"
 txt = set_key(txt, "upscaler", "temporal")
 txt = set_key(txt, "present_filter", "default")
-txt = set_key(txt, "frame_counter", "on")
+if fc in ("on", "off"):
+    txt = set_key(txt, "frame_counter", fc)
+elif not re.search(r"(?m)^\s*frame_counter\s*=", txt):
+    txt = set_key(txt, "frame_counter", "on")
 if fg:
     txt = set_key(txt, "frame_generation", fg)
 elif not re.search(r"(?m)^\s*frame_generation\s*=", txt):
@@ -432,7 +443,12 @@ stop_game_cleanly() {
 
 if [ "$PREWARM_MODE" = "recent" ]; then
   echo "[ViceMac] Warming recent Metal pipeline archive from seeded cache..."
-  cd "$REPO" && exec "$REPO/tools/macos/repro-native.sh" "$GAME_EXE"
+  cd "$REPO" && exec env WINMAC_PREWARM=recent "$REPO/tools/macos/repro-native.sh" "$GAME_EXE"
+fi
+if [ "$PREWARM_MODE" = "only" ] || [ "$PREWARM_MODE" = "pipelines" ]; then
+  echo "[ViceMac] Preparing shaders offline (mode=$PREWARM_MODE) with active chip-tier flags..."
+  cd "$REPO" && exec env WINMAC_PREWARM="$PREWARM_MODE" WINMAC_PREWARM_WINDOW="${WINMAC_PREWARM_WINDOW:-0}" \
+    WINEPREFIX="$WINEPREFIX_DIR" "$REPO/tools/macos/winmac.sh" run --execute "$GAME_EXE"
 fi
 
 if [ "$SKIP_QUIT_APPS" -eq 0 ] && pgrep -f "winmac\.exe|game_scarlett_master\.exe" >/dev/null 2>&1; then

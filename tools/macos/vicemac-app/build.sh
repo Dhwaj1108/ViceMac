@@ -68,7 +68,7 @@ cat > "$OUT_APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.29</string>
+  <string>0.1.30</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>LSMinimumSystemVersion</key>
@@ -90,7 +90,7 @@ if [[ -d "$REPO_ROOT/presets/16gb-m5/xinput-proxy" ]]; then
 fi
 
 swiftc -O -parse-as-library \
-  -framework AppKit -framework SwiftUI -framework CryptoKit \
+  -framework AppKit -framework SwiftUI -framework CryptoKit -framework Metal \
   "$SCRIPT_DIR/ViceMacApp.swift" \
   -o "$OUT_APP/Contents/MacOS/ViceMac"
 

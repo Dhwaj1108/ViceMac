@@ -208,6 +208,7 @@ if [ -n "${WINMAC_METAL_VIEW_USAGE:-}" ]; then export WINMAC_METAL_VIEW_USAGE; f
 export WINMAC_AIM_TOGGLE="${WINMAC_AIM_TOGGLE:-1}"
 export WINMAC_FLIGHT_MOUSE="${WINMAC_FLIGHT_MOUSE:-0}"
 export WINMAC_PREWARM="${WINMAC_PREWARM:-auto}"
+export WINMAC_REFERENCE_FIX="${WINMAC_REFERENCE_FIX:-1}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -250,6 +251,9 @@ while [ $# -gt 0 ]; do
     --test-seconds) shift 2 ;;
     --no-quit-apps) shift ;;
     --prewarm-recent) export WINMAC_PREWARM="recent"; shift ;;
+    --prewarm-only) export WINMAC_PREWARM="only"; shift ;;
+    --prewarm-pipelines) export WINMAC_PREWARM="pipelines"; shift ;;
+    --prewarm-full) export WINMAC_PREWARM="full"; shift ;;
     --no-mods) unset WINEDLLOVERRIDES || true; shift ;;
     --mods) export WINEDLLOVERRIDES="xinput1_4=n,b"; shift ;;
     -h|--help)

@@ -42,6 +42,9 @@ mod rain;
 mod probe_spacing;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod rain_volume;
+// A reference that the title gives back twice (`WINMAC_REFERENCE_FIX=1`, from HybridMac 2d1ebf8).
+#[cfg(any(windows, test))]
+mod references;
 mod replay;
 mod run;
 mod shader;

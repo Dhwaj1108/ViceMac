@@ -153,3 +153,6 @@ https://github.com/TheHandsomeShr3k/HybridMac
   graceful app-quit confirmation sheet (adapted from HybridMac 974da29a / 8dad4d74).
 - crates/winmac-hle/src/modules/dstorage.rs: DirectStorage read retry design
   (adapted from HybridMac c3e6b94 via hayt b9f6f74e).
+- apps/winmac/src/references.rs: WINMAC_REFERENCE_FIX double-free reference
+  race guard for MacBook Air M5 / multi-threaded despawns (ported from
+  HybridMac 2d1ebf8, bobaknabe, GPL-3.0-or-later).
