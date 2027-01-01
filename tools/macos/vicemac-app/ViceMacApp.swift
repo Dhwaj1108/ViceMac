@@ -145,10 +145,40 @@ final class LauncherState: ObservableObject {
     @Published var isInstallingMods: Bool = false
     @Published var modProgressText: String = ""
     @Published var xcodeReady: Bool = false
+    @Published var rosettaReady: Bool = false
     @Published var brewReady: Bool = false
+    @Published var gptkReady: Bool = false
+    @Published var gptkNote: String = ""
+
+    // 1-click automated setup pipeline ("Goes by itself")
+    enum AutoStepState: String { case pending = "Not started", running = "Running", done = "Done", skipped = "Skipped", failed = "Failed" }
+    struct AutoSetupStep: Identifiable {
+        let id: String
+        let title: String
+        var detail: String
+        var state: AutoStepState = .pending
+        var elapsedSec: Int = 0
+    }
+    @Published var isAutoSettingUp: Bool = false
+    @Published var showSetupLog: Bool = false
+    @Published var autoSetupStatus: String = ""
+    @Published var autoSetupLogTail: String = ""
+    @Published var autoSetupSteps: [AutoSetupStep] = [
+        AutoSetupStep(id: "repo", title: "Source code of ViceMac", detail: "Clones or updates Dhwaj1108/ViceMac in ~/Dev/ViceMac"),
+        AutoSetupStep(id: "wine", title: "Wine for ViceMac", detail: "Runs setup-arm64.sh (ARM64 Wine + CrossArchitecture + llvm-mingw)"),
+        AutoSetupStep(id: "build", title: "Metal bridge & engine build", detail: "Builds ARM64 Metal bridge and winmac.exe (preserves cache)"),
+        AutoSetupStep(id: "game", title: "Detect game folder", detail: "Scans for game_scarlett_master.exe + shaders.rpf"),
+        AutoSetupStep(id: "app", title: "The app in Applications", detail: "Ensures ViceMac.app is installed cleanly outside Downloads"),
+    ]
+    private var autoSetupProc: Process? = nil
+    private var autoSetupTimer: Timer? = nil
+    private var autoSetupStart: Date? = nil
+    private var autoSetupActiveIdx: Int = -1
+    private var autoSetupStepStart: Date? = nil
+    let autoSetupLogPath: String = "\(NSHomeDirectory())/Library/Logs/ViceMac-setup.log"
 
     // In-app self-updater (GitHub Releases)
-    @Published var currentVersion: String = "0.1.28"
+    @Published var currentVersion: String = "0.1.29"
     @Published var autoProfileLabel: String = "Auto-Detecting Chip…"
     @Published var latestReleaseTag: String = ""
     @Published var latestAppZipURL: String = ""
@@ -203,6 +233,12 @@ final class LauncherState: ObservableObject {
         return repoLauncher
     }
 
+    var yourPartDoneCount: Int {
+        (xcodeReady ? 1 : 0) + (rosettaReady ? 1 : 0) + (brewReady ? 1 : 0) + (gptkReady ? 1 : 0)
+    }
+
+    var yourPartReady: Bool { yourPartDoneCount == 4 }
+
     var setupStepsDone: Int {
         var n = 0
         if xcodeReady { n += 1 }
@@ -245,12 +281,48 @@ final class LauncherState: ObservableObject {
         let home = NSHomeDirectory()
         let xPath = runShell("xcode-select -p 2>/dev/null")
         xcodeReady = !xPath.isEmpty && fm.fileExists(atPath: xPath)
+        rosettaReady = fm.fileExists(atPath: "/Library/Apple/usr/libexec/oah/libRosettaRuntime")
+            || runShell("/usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null && echo ok") == "ok"
         let brewPaths = ["/opt/homebrew/bin/brew", "\(home)/homebrew/bin/brew", "/usr/local/bin/brew"]
         brewReady = brewPaths.contains { fm.isExecutableFile(atPath: $0) }
+        // Detect GPTK / libmetalirconverter already installed, mounted, or downloaded.
+        if arm64WineReady || fm.fileExists(atPath: "/usr/local/lib/libmetalirconverter.dylib") {
+            gptkReady = true
+            gptkNote = arm64WineReady ? "Installed with ARM64 Wine" : "libmetalirconverter ready"
+        } else {
+            let vols = (try? fm.contentsOfDirectory(atPath: "/Volumes")) ?? []
+            if let v = vols.first(where: { $0.localizedCaseInsensitiveContains("Evaluation environment") || $0.localizedCaseInsensitiveContains("Game Porting") }) {
+                gptkReady = true
+                gptkNote = "Mounted at /Volumes/\(v)"
+            } else {
+                let dls = (try? fm.contentsOfDirectory(atPath: "\(home)/Downloads")) ?? []
+                if let d = dls.first(where: { $0.lowercased().hasSuffix(".dmg") && ($0.localizedCaseInsensitiveContains("game_porting") || $0.localizedCaseInsensitiveContains("game porting") || $0.localizedCaseInsensitiveContains("gptk") || $0.localizedCaseInsensitiveContains("evaluation")) }) {
+                    gptkReady = true
+                    gptkNote = "Found ~/Downloads/\(d)"
+                } else {
+                    let xoPaths = [
+                        "/Applications/CrossOver Preview.app/Contents/SharedSupport/CrossOver/lib64/apple_gptk/external/D3DMetal.framework",
+                        "\(home)/Applications/CrossOver Preview.app/Contents/SharedSupport/CrossOver/lib64/apple_gptk/external/D3DMetal.framework",
+                    ]
+                    if xoPaths.contains(where: { fm.fileExists(atPath: $0) }) {
+                        gptkReady = true
+                        gptkNote = "CrossOver Preview D3DMetal found"
+                    } else {
+                        gptkReady = false
+                        gptkNote = "Download GPTK 4.0 beta 4 DMG once (free Apple ID)"
+                    }
+                }
+            }
+        }
     }
 
     func installXcodeTools() {
         runInTerminal("xcode-select --install", status: "Starting Xcode Command Line Tools installer...")
+    }
+
+    func installRosetta2() {
+        runInTerminal("/usr/sbin/softwareupdate --install-rosetta --agree-to-license && echo 'Rosetta 2 installed! Return to ViceMac and click Recheck.'",
+                      status: "Installing Rosetta 2 in Terminal...")
     }
 
     func installHomebrew() {
@@ -260,6 +332,257 @@ final class LauncherState: ObservableObject {
 
     func openBrewSite() {
         if let url = URL(string: "https://brew.sh") { NSWorkspace.shared.open(url) }
+    }
+
+    func openSetupLog() {
+        let url = URL(fileURLWithPath: autoSetupLogPath)
+        if !FileManager.default.fileExists(atPath: autoSetupLogPath) {
+            try? FileManager.default.createDirectory(atPath: url.deletingLastPathComponent().path, withIntermediateDirectories: true)
+            try? "ViceMac setup log (no auto-setup run yet)\n".write(to: url, atomically: true, encoding: .utf8)
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    func stopFullAutoSetup() {
+        guard isAutoSettingUp else { return }
+        if let p = autoSetupProc, p.isRunning {
+            let pid = p.processIdentifier
+            let killer = Process()
+            killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+            killer.arguments = ["-TERM", "-P", "\(pid)"]
+            try? killer.run(); killer.waitUntilExit()
+            p.terminate()
+        }
+        autoSetupTimer?.invalidate()
+        autoSetupTimer = nil
+        isAutoSettingUp = false
+        autoSetupStatus = "Setup stopped by user"
+        statusLine = autoSetupStatus
+        if autoSetupActiveIdx >= 0 && autoSetupActiveIdx < autoSetupSteps.count && autoSetupSteps[autoSetupActiveIdx].state == .running {
+            autoSetupSteps[autoSetupActiveIdx].state = .failed
+            autoSetupSteps[autoSetupActiveIdx].detail = "Stopped"
+        }
+    }
+
+    func startFullAutoSetup() {
+        guard !isAutoSettingUp else { return }
+        detectPrerequisites()
+        detectRepo()
+        detectRuntimes()
+        if !xcodeReady {
+            autoSetupStatus = "Finish Xcode Command Line Tools first (Your part step 1)"
+            statusLine = autoSetupStatus
+            return
+        }
+        if !brewReady {
+            autoSetupStatus = "Install Homebrew first (Your part step 3)"
+            statusLine = autoSetupStatus
+            return
+        }
+        isAutoSettingUp = true
+        autoSetupLogTail = ""
+        autoSetupStatus = "Starting automatic setup..."
+        statusLine = autoSetupStatus
+        autoSetupStart = Date()
+        autoSetupActiveIdx = -1
+        for i in autoSetupSteps.indices {
+            autoSetupSteps[i].state = .pending
+            autoSetupSteps[i].elapsedSec = 0
+        }
+
+        let logURL = URL(fileURLWithPath: autoSetupLogPath)
+        try? FileManager.default.createDirectory(atPath: logURL.deletingLastPathComponent().path, withIntermediateDirectories: true)
+        try? "=== ViceMac Auto Setup \(Date()) ===\n".write(to: logURL, atomically: true, encoding: .utf8)
+
+        autoSetupTimer?.invalidate()
+        autoSetupTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self = self, self.isAutoSettingUp else { return }
+            let idx = self.autoSetupActiveIdx
+            if idx >= 0 && idx < self.autoSetupSteps.count, let s = self.autoSetupStepStart {
+                self.autoSetupSteps[idx].elapsedSec = Int(Date().timeIntervalSince(s))
+            }
+        }
+
+        let targetRepo = repoPath.isEmpty ? "\(NSHomeDirectory())/Dev/ViceMac" : repoPath
+        let currentApp = Bundle.main.bundleURL.standardizedFileURL.path
+        let needWine = !arm64WineReady
+        let script = """
+        set -euo pipefail
+        export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/opt/homebrew/opt/rustup/bin:$HOME/homebrew/bin:/usr/local/bin:$PATH"
+        REPO=\(sq(targetRepo))
+        APP_SRC=\(sq(currentApp))
+
+        echo "@@STEP:0:RUN@@Checking ViceMac source code..."
+        if [ -d "$REPO/.git" ]; then
+          echo "Found repo at $REPO — updating..."
+          git -C "$REPO" pull --ff-only origin main 2>&1 || echo "Repo already up to date (or has local edits — keeping them)."
+        else
+          mkdir -p "$(dirname "$REPO")"
+          git clone https://github.com/Dhwaj1108/ViceMac.git "$REPO"
+        fi
+        if [ -f "$REPO/presets/16gb-m5/launch-arm64.sh" ]; then
+          mkdir -p "$HOME/Games"
+          cp "$REPO/presets/16gb-m5/launch-arm64.sh" "$HOME/Games/launch_gtavi_arm64.sh"
+          chmod +x "$HOME/Games/launch_gtavi_arm64.sh"
+        fi
+        echo "@@STEP:0:DONE@@Ready at $REPO"
+
+        echo "@@STEP:1:RUN@@Checking Native ARM64 Wine & CrossArchitecture..."
+        if [ \(needWine ? "1" : "0") -eq 1 ]; then
+          if [ ! -x "$HOME/Library/Caches/winmac-macos-arm64/target/wine-arm64/bin/wine" ] && [ ! -x "$REPO/target/wine-arm64/bin/wine" ]; then
+            cd "$REPO"
+            ./tools/macos/setup-arm64.sh
+          fi
+        fi
+        echo "@@STEP:1:DONE@@ARM64 Wine ready"
+
+        echo "@@STEP:2:RUN@@Checking Metal bridge & engine binary..."
+        cd "$REPO"
+        MINGW=""
+        for _c in "$REPO/target/llvm-mingw" "$HOME/Library/Caches/winmac-macos-arm64/target/llvm-mingw" "$HOME/Dev/llvm-mingw"; do
+          if [ -x "$_c/bin/arm64ec-w64-mingw32-clang" ]; then MINGW="$_c"; break; fi
+        done
+        if [ -n "$MINGW" ] && [ -x "$HOME/Library/Caches/winmac-macos-arm64/target/wine-arm64/bin/wine" ]; then
+          export WINMAC_LLVM_MINGW="$MINGW"
+          [ -x "$MINGW/bin/llvm-ar" ] && export AR_arm64ec_pc_windows_msvc="$MINGW/bin/llvm-ar"
+          export PATH="$HOME/.cargo/bin:$MINGW/bin:$PATH"
+          if [ ! -f "$REPO/target/metal-arm64/arm64-unix/winmac_metal.dylib" ]; then
+            WINMAC_BRIDGE_ARCH=arm64 sh tools/macos/metal-bridge.sh "$REPO/target/metal-arm64" "$MINGW/bin/arm64ec-w64-mingw32-clang"
+          fi
+          if [ ! -f "$REPO/target/arm64ec-pc-windows-msvc/release/winmac.exe" ]; then
+            _dxc_env=""
+            _dxc_lib="$REPO/target/wine-cx/lib/external/D3DMetal.framework/Versions/A/Resources/libdxcompiler.dylib"
+            if [ -f "$REPO/target/dxc-d3dmetal" ] && [ -f "$_dxc_lib" ]; then
+              _dxc_real="$(cd "$(dirname "$_dxc_lib")" && pwd -P)/libdxcompiler.dylib"
+              env -u SDKROOT -u CPATH DXC_LIB="$_dxc_real" WINMAC_HELPER_DXC="$REPO/target/dxc-d3dmetal" CARGO_BUILD_JOBS=4 cargo build --release -p winmac --target arm64ec-pc-windows-msvc
+            else
+              env -u SDKROOT -u CPATH CARGO_BUILD_JOBS=4 cargo build --release -p winmac --target arm64ec-pc-windows-msvc
+            fi
+          fi
+          echo "@@STEP:2:DONE@@Bridge & winmac.exe ready"
+        else
+          echo "@@STEP:2:DONE@@Skipped (ARM64 Wine or llvm-mingw will build on first launch)"
+        fi
+
+        echo "@@STEP:3:RUN@@Scanning for game folder..."
+        echo "@@STEP:3:DONE@@Scan triggered in app"
+
+        echo "@@STEP:4:RUN@@Checking ViceMac.app installation..."
+        DEST="/Applications/ViceMac.app"
+        [ -w "/Applications" ] || DEST="$HOME/Applications/ViceMac.app"
+        if [ "$APP_SRC" != "$DEST" ] && [ -d "$APP_SRC" ]; then
+          mkdir -p "$(dirname "$DEST")"
+          rm -rf "$DEST.new" 2>/dev/null || true
+          /usr/bin/ditto "$APP_SRC" "$DEST.new"
+          [ -e "$DEST" ] && mv "$DEST" "$DEST.old"
+          mv "$DEST.new" "$DEST"
+          rm -rf "$DEST.old" 2>/dev/null || true
+          /usr/bin/xattr -cr "$DEST" 2>/dev/null || true
+          echo "@@STEP:4:DONE@@Installed to $DEST"
+        else
+          echo "@@STEP:4:DONE@@Already installed at $DEST"
+        fi
+        echo "@@ALL_DONE@@"
+        """
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/bash")
+            proc.arguments = ["-c", script]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = pipe
+            self.autoSetupProc = proc
+
+            var buf = ""
+            var logBuf = [String]()
+            let logFH = try? FileHandle(forWritingTo: logURL)
+            logFH?.seekToEndOfFile()
+
+            let handleLine: (String) -> Void = { line in
+                if let d = (line + "\n").data(using: .utf8) { try? logFH?.write(contentsOf: d) }
+                if line.hasPrefix("@@STEP:") {
+                    let rest = String(line.dropFirst(7))
+                    let parts = rest.split(separator: "@@", maxSplits: 1, omittingEmptySubsequences: false)
+                    let meta = String(parts[0]).split(separator: ":")
+                    let msg = parts.count > 1 ? String(parts[1]) : ""
+                    if meta.count >= 2, let idx = Int(meta[0]), idx >= 0 && idx < 5 {
+                        let kind = String(meta[1])
+                        DispatchQueue.main.async {
+                            if kind == "RUN" {
+                                self.autoSetupActiveIdx = idx
+                                self.autoSetupStepStart = Date()
+                                self.autoSetupSteps[idx].state = .running
+                                if !msg.isEmpty { self.autoSetupSteps[idx].detail = msg }
+                                self.autoSetupStatus = msg.isEmpty ? self.autoSetupSteps[idx].title : msg
+                                self.statusLine = self.autoSetupStatus
+                            } else if kind == "DONE" {
+                                self.autoSetupSteps[idx].state = .done
+                                if !msg.isEmpty { self.autoSetupSteps[idx].detail = msg }
+                                if idx == 3 { self.scanForGame() }
+                            }
+                        }
+                    }
+                    return
+                }
+                if line == "@@ALL_DONE@@" { return }
+                let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if clean.isEmpty { return }
+                logBuf.append(clean)
+                if logBuf.count > 120 { logBuf.removeFirst(logBuf.count - 120) }
+                let tailText = logBuf.suffix(24).joined(separator: "\n")
+                DispatchQueue.main.async {
+                    self.autoSetupLogTail = tailText
+                    if self.autoSetupActiveIdx >= 0 && self.autoSetupActiveIdx < self.autoSetupSteps.count && self.autoSetupSteps[self.autoSetupActiveIdx].state == .running {
+                        self.autoSetupSteps[self.autoSetupActiveIdx].detail = String(clean.prefix(110))
+                    }
+                }
+            }
+
+            pipe.fileHandleForReading.readabilityHandler = { fh in
+                let chunk = fh.availableData
+                if chunk.isEmpty { return }
+                if let str = String(data: chunk, encoding: .utf8) {
+                    buf += str
+                    while let nl = buf.firstIndex(of: "\n") {
+                        let line = String(buf[..<nl])
+                        buf.removeSubrange(...nl)
+                        handleLine(line)
+                    }
+                }
+            }
+
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+            } catch {
+                handleLine("Failed to start setup: \(error.localizedDescription)")
+            }
+            pipe.fileHandleForReading.readabilityHandler = nil
+            if !buf.isEmpty { handleLine(buf) }
+            try? logFH?.close()
+
+            let ok = proc.terminationStatus == 0
+            DispatchQueue.main.async {
+                self.autoSetupProc = nil
+                self.autoSetupTimer?.invalidate()
+                self.autoSetupTimer = nil
+                self.isAutoSettingUp = false
+                self.refreshTelemetry()
+                if ok {
+                    self.autoSetupStatus = "All automatic steps finished! Ready to play."
+                    self.statusLine = self.autoSetupStatus
+                } else {
+                    if self.autoSetupActiveIdx >= 0 && self.autoSetupActiveIdx < self.autoSetupSteps.count && self.autoSetupSteps[self.autoSetupActiveIdx].state == .running {
+                        self.autoSetupSteps[self.autoSetupActiveIdx].state = .failed
+                    }
+                    self.showSetupLog = true
+                    self.autoSetupStatus = "Setup paused with an error — check the log below (or click Show Log)"
+                    self.statusLine = self.autoSetupStatus
+                }
+            }
+        }
     }
 
     private func findMingwDir() -> String? {
@@ -1399,8 +1722,17 @@ final class LauncherState: ObservableObject {
             }
             let p = selectedPreset
             let shouldUseMods = useMods && telemetry.mods.allSatisfy(\.present)
-            var args = [rosettaScript, shouldUseMods ? "--mods" : "--no-mods", p.fgFlag]
-            if skipIntro { args.append("--skip-intro") }
+            // Guard against older repo checkouts whose launch-16gb.sh predates --no-mods / --mods / --fg2.
+            let rosettaSrc = (try? String(contentsOfFile: rosettaScript, encoding: .utf8)) ?? ""
+            var args = [rosettaScript]
+            var outdatedNote = ""
+            if rosettaSrc.contains("--no-mods") {
+                args.append(shouldUseMods ? "--mods" : "--no-mods")
+            } else {
+                outdatedNote = " (tip: click Update Repo for latest flags)"
+            }
+            if rosettaSrc.contains(p.fgFlag) { args.append(p.fgFlag) }
+            if skipIntro && rosettaSrc.contains("--skip-intro") { args.append("--skip-intro") }
             var envParts = [
                 "WINMAC_GAME_EXE='\(gameExePath)'",
                 "WINMAC_MODS_DIR='\(modsPath)'",
@@ -1414,7 +1746,7 @@ final class LauncherState: ObservableObject {
             if !p.upscalerBackend.isEmpty { envParts.append("WINMAC_UPSCALER='\(p.upscalerBackend)'") }
             if let mingw = findMingwDir() { envParts.append("WINMAC_LLVM_MINGW='\(mingw)'") }
             runInTerminal("\(envParts.joined(separator: " ")) \(args.map { "'\($0)'" }.joined(separator: " "))",
-                          status: "Launching \(p.title) via Rosetta fallback (first launch warms shaders)...")
+                          status: "Launching \(p.title) via Rosetta fallback (first launch warms shaders)\(outdatedNote)...")
             return
         }
         if !arm64WineReady {
@@ -1751,35 +2083,124 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("First-Time Setup Checklist (\(state.setupStepsDone)/5 Ready)")
-                        .font(.system(size: 15, weight: .bold)).foregroundColor(.white)
-                    Text("Complete these 5 one-time steps and you're ready to play on Apple Silicon.")
-                        .font(.system(size: 11.5)).foregroundColor(.white.opacity(0.65))
+                    Text(state.isAutoSettingUp ? "Installing ViceMac…" : "One-Click Setup (\(state.setupStepsDone)/5 Ready)")
+                        .font(.system(size: 16, weight: .black)).foregroundColor(.white)
+                    Text(state.yourPartReady
+                         ? "Your part is done. Click Run Auto Setup and the rest runs by itself inside the app."
+                         : "Finish the 4 quick items in 'Your part', then click Run Auto Setup — everything else runs automatically.")
+                        .font(.system(size: 11.5)).foregroundColor(.white.opacity(0.68))
                 }
                 Spacer()
-                Button("Recheck All") { state.refreshTelemetry() }.buttonStyle(.bordered)
+                Button("Recheck") { state.refreshTelemetry() }.buttonStyle(.bordered)
             }
 
-            setupStepRow(1, "Xcode Command Line Tools",
-                         state.xcodeReady ? "Installed" : "Required once by Apple build tools",
-                         done: state.xcodeReady) {
-                Button("Install") { state.installXcodeTools() }.buttonStyle(.borderedProminent)
-            }
-
-            setupStepRow(2, "Homebrew Package Manager",
-                         state.brewReady ? "Installed" : "Installs compilers & SDL2 automatically for Wine",
-                         done: state.brewReady) {
-                HStack(spacing: 8) {
-                    Button("Install") { state.installHomebrew() }.buttonStyle(.borderedProminent)
-                    Button("brew.sh") { state.openBrewSite() }.buttonStyle(.bordered)
+            // Section 1: "Your part" (macOS permissions / Apple downloads)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Your part").font(.system(size: 12.5, weight: .bold)).foregroundColor(state.theme.accentB)
+                    Spacer()
+                    Text("\(state.yourPartDoneCount)/4 done").font(.system(size: 10.5, design: .monospaced)).foregroundColor(.white.opacity(0.6))
+                }
+                setupCompactRow("Apple's developer tools (Xcode CLT)", done: state.xcodeReady) {
+                    Button("Install") { state.installXcodeTools() }.buttonStyle(.borderedProminent)
+                }
+                setupCompactRow("Rosetta 2", done: state.rosettaReady) {
+                    Button("Install") { state.installRosetta2() }.buttonStyle(.borderedProminent)
+                }
+                setupCompactRow("Homebrew", done: state.brewReady) {
+                    HStack(spacing: 6) {
+                        Button("Install") { state.installHomebrew() }.buttonStyle(.borderedProminent)
+                        Button("brew.sh") { state.openBrewSite() }.buttonStyle(.bordered)
+                    }
+                }
+                setupCompactRow("Apple's Game Porting Toolkit (GPTK 4 DMG)", done: state.gptkReady, note: state.gptkNote) {
+                    Button("Get DMG") { state.openGPTKDownload() }.buttonStyle(.borderedProminent)
                 }
             }
+            .padding(12)
+            .background(state.theme.cardBg)
+            .overlay(RoundedRectangle(cornerRadius: 11).stroke(state.yourPartReady ? Color.green.opacity(0.32) : Color.white.opacity(0.10), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 11))
 
-            setupStepRow(3, "ViceMac Engine Repo",
-                         state.repoReady ? (state.repoPath.isEmpty ? "Standalone launcher found" : state.repoPath) : "Clones Dhwaj1108/ViceMac into ~/Dev/ViceMac",
-                         done: state.repoReady) {
-                Button("Clone Repo") { state.cloneRepo() }.buttonStyle(.borderedProminent)
+            // Section 2: "Goes by itself" (1-click automated in-app installer)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Goes by itself").font(.system(size: 12.5, weight: .bold)).foregroundColor(state.theme.accentA)
+                    Spacer()
+                    if !state.autoSetupStatus.isEmpty {
+                        Text(state.autoSetupStatus)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundColor(.white.opacity(0.72))
+                            .lineLimit(1).truncationMode(.tail)
+                    }
+                }
+                ForEach(state.autoSetupSteps) { step in
+                    HStack(spacing: 10) {
+                        Group {
+                            switch step.state {
+                            case .done, .skipped:
+                                Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
+                            case .running:
+                                ProgressView().controlSize(.small)
+                            case .failed:
+                                Image(systemName: "xmark.circle.fill").foregroundColor(.red)
+                            case .pending:
+                                Image(systemName: "circle").foregroundColor(.white.opacity(0.35))
+                            }
+                        }
+                        .frame(width: 18)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(step.title).font(.system(size: 12.5, weight: .semibold)).foregroundColor(.white)
+                            Text(step.detail).font(.system(size: 10, design: .monospaced)).foregroundColor(.white.opacity(0.58)).lineLimit(1).truncationMode(.middle)
+                        }
+                        Spacer()
+                        Text(step.state == .running ? String(format: "%d:%02d", step.elapsedSec / 60, step.elapsedSec % 60) : step.state.rawValue)
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .foregroundColor(step.state == .done ? .green : (step.state == .failed ? .red : .white.opacity(0.6)))
+                    }
+                }
+                HStack(spacing: 10) {
+                    if state.isAutoSettingUp {
+                        Button("Stop") { state.stopFullAutoSetup() }.buttonStyle(.bordered)
+                    } else {
+                        Button {
+                            state.startFullAutoSetup()
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: "bolt.fill")
+                                Text("RUN 1-CLICK AUTO SETUP").font(.system(size: 12, weight: .black))
+                            }
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 16).padding(.vertical, 8)
+                            .background(state.theme.gradient)
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!state.xcodeReady || !state.brewReady)
+                    }
+                    Button(state.showSetupLog ? "Hide Log" : "Show Log") { state.showSetupLog.toggle() }.buttonStyle(.bordered)
+                    Button("Open Log File") { state.openSetupLog() }.buttonStyle(.bordered)
+                    Spacer()
+                    Button("Rosetta Setup") { state.installRosettaWine() }.buttonStyle(.bordered)
+                }
+                .padding(.top, 4)
+                if state.showSetupLog && !state.autoSetupLogTail.isEmpty {
+                    ScrollView {
+                        Text(state.autoSetupLogTail)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundColor(.white.opacity(0.82))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                    }
+                    .frame(height: 110)
+                    .background(Color.black.opacity(0.45))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
             }
+            .padding(12)
+            .background(state.theme.cardBg)
+            .overlay(RoundedRectangle(cornerRadius: 11).stroke(state.isAutoSettingUp ? state.theme.accentA.opacity(0.55) : Color.white.opacity(0.10), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 11))
 
             setupStepRow(4, "Game Folder & Executable",
                          state.gameExePath.isEmpty ? "Needs game_scarlett_master.exe + shaders.rpf" : "\(state.gameExePath)\(state.hasShadersRpf ? " • shaders.rpf ✓" : "")",
@@ -1787,16 +2208,6 @@ struct ContentView: View {
                 HStack(spacing: 8) {
                     Button("Rescan") { state.scanForGame() }.buttonStyle(.bordered)
                     Button("Browse…") { state.browseForGame() }.buttonStyle(.borderedProminent)
-                }
-            }
-
-            setupStepRow(5, "Wine Runtime (ARM64 or Rosetta)",
-                         state.arm64WineReady ? "Native ARM64 Wine ready (best FPS)" : (state.rosettaWineReady ? "Rosetta Wine ready" : "macOS 27+: Install ARM64 Wine (needs free GPTK 4 DMG) • macOS 15/26: Setup Rosetta"),
-                         done: state.arm64WineReady || state.rosettaWineReady) {
-                HStack(spacing: 8) {
-                    Button("ARM64 Wine") { state.installArm64Wine() }.buttonStyle(.borderedProminent)
-                    Button("GPTK DMG") { state.openGPTKDownload() }.buttonStyle(.bordered)
-                    Button("Rosetta") { state.installRosettaWine() }.buttonStyle(.bordered)
                 }
             }
 
@@ -1828,7 +2239,27 @@ struct ContentView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 11))
                 }
                 .buttonStyle(.plain)
-                .padding(.top, 4)
+                .padding(.top, 2)
+            }
+        }
+    }
+
+    private func setupCompactRow<Actions: View>(_ title: String, done: Bool, note: String = "", @ViewBuilder actions: () -> Actions) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: done ? "checkmark.circle.fill" : "circle.dashed")
+                .foregroundColor(done ? .green : .orange)
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundColor(.white)
+                if !done && !note.isEmpty {
+                    Text(note).font(.system(size: 10, design: .monospaced)).foregroundColor(.white.opacity(0.58)).lineLimit(1)
+                }
+            }
+            Spacer()
+            if done {
+                Text("Done").font(.system(size: 10.5, weight: .semibold, design: .monospaced)).foregroundColor(.green)
+            } else {
+                actions()
             }
         }
     }
@@ -1907,7 +2338,9 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(state.arm64WineReady ? "Native ARM64 Wine Ready" : (state.rosettaWineReady ? "Rosetta Wine Ready (ARM64 Wine Missing)" : "Wine Runtime Not Installed Yet"))
                     .font(.system(size: 12.5, weight: .bold)).foregroundColor(.white)
-                Text(state.arm64WineReady ? "ARM64 Wine 12 + CrossArchitecture ready for max FPS" : "Click Install ARM64 Wine to run setup-arm64.sh (requires Apple GPTK 4.0 beta 4 DMG once)")
+                Text(state.arm64WineReady
+                     ? (state.useRosettaFallback ? "Tip: turn Rosetta OFF for best FPS on native ARM64 Wine" : "ARM64 Wine 12 + CrossArchitecture ready for max FPS")
+                     : "Click Install ARM64 Wine to run setup-arm64.sh (requires Apple GPTK 4.0 beta 4 DMG once)")
                     .font(.system(size: 10.5))
                     .foregroundColor(.white.opacity(0.65))
             }

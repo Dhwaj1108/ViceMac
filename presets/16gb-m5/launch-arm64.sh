@@ -124,6 +124,7 @@ if [ "$IS_M12" -eq 1 ]; then
   export WINMAC_APPLE78="${WINMAC_APPLE78:-1}"
   export WINMAC_APPLE9_MAX="${WINMAC_APPLE9_MAX:-0}"
   export WINMAC_METAL_TILE_KINDS="${WINMAC_METAL_TILE_KINDS:-0}"
+  export WINMAC_SHADER_BITS="${WINMAC_SHADER_BITS:-0}"
   export WINMAC_FRAME_RATE="${WINMAC_FRAME_RATE:-60}"
   export WINMAC_UPSCALER_MODE="${WINMAC_UPSCALER_MODE:-50%}"
   export WINMAC_DRAW_SCALE="${WINMAC_DRAW_SCALE:-0.50}"
@@ -193,6 +194,9 @@ export WINMAC_APPLE9_MAX="${WINMAC_APPLE9_MAX:-1}"
 # Pixel-identical Metal 4 render-pass tile sizes (M3 Max family 9 + M5 family 10 1040x592 table;
 # M5 A/B: 30.09 -> 31.39 real FPS med, gpu_ms 32.40 -> 31.80, worst_ms 52.5 -> 44.5, 0 GPU errors).
 export WINMAC_METAL_TILE_KINDS="${WINMAC_METAL_TILE_KINDS:-1}"
+# Verified on 16 GB Apple M5 (Round 3): exact dead-bit removal (+0.4 to +0.6 real FPS, -0.4 to -0.95 ms GPU,
+# worst_ms 41 -> 34 ms, 0 GPU errors, 41-min drive playtest HEAT 0). Off on M1/M2 (untested).
+export WINMAC_SHADER_BITS="${WINMAC_SHADER_BITS:-1}"
 
 # Memory & streaming budget (16 GB unified memory)
 export WINMAC_METAL_GOVERNOR="${WINMAC_METAL_GOVERNOR:-1}"

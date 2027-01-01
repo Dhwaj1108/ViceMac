@@ -47,6 +47,7 @@ IS_M12=0
 case "$CHIP_BRAND" in *"Apple M1"*|*"Apple M2"*) IS_M12=1 ;; esac
 if [ "$IS_M12" -eq 1 ]; then
   export WINMAC_APPLE78="${WINMAC_APPLE78:-1}"
+  export WINMAC_SHADER_BITS="${WINMAC_SHADER_BITS:-0}"
   export WINMAC_CROWD_DENSITY="${WINMAC_CROWD_DENSITY:-0.45}"
   export WINMAC_TRAFFIC_DENSITY="${WINMAC_TRAFFIC_DENSITY:-0.45}"
   export WINMAC_DRAW_SCALE="${WINMAC_DRAW_SCALE:-0.50}"
@@ -107,6 +108,9 @@ export WINMAC_METAL_SCOPED_BARRIERS="${WINMAC_METAL_SCOPED_BARRIERS:-1}"
 export WINMAC_METAL_BARRIER_GROUPS="${WINMAC_METAL_BARRIER_GROUPS:-1}"
 export WINMAC_METAL_CONCURRENT_RUN="${WINMAC_METAL_CONCURRENT_RUN:-128}"
 export WINMAC_SHADER_CLEAN="${WINMAC_SHADER_CLEAN:-1}"
+# Verified on 16 GB Apple M5 (Round 3): dead-bit removal gives +0.4 to +0.6 real FPS, -0.4 to -0.95 ms GPU,
+# tighter worst-frame spikes (41 -> 34 ms), 0 GPU errors, 41-min drive playtest HEAT 0. Off on M1/M2 (untested).
+export WINMAC_SHADER_BITS="${WINMAC_SHADER_BITS:-1}"
 export WINMAC_WATER_FIX="${WINMAC_WATER_FIX:-1}"
 export WINMAC_FOG_FIX="${WINMAC_FOG_FIX:-1}"
 export WINMAC_METALFX_TEMPORAL_CLAMP="${WINMAC_METALFX_TEMPORAL_CLAMP:-1}"
@@ -236,9 +240,23 @@ while [ $# -gt 0 ]; do
       export WINMAC_UPSCALER=metalfx
       shift
       ;;
+    --30fps) export WINMAC_FRAME_RATE=30; shift ;;
+    --40fps) export WINMAC_FRAME_RATE=40; shift ;;
+    --uncap) export WINMAC_FRAME_RATE=120; shift ;;
+    --54pct) export WINMAC_UPSCALER_MODE="54%"; shift ;;
+    --58pct) export WINMAC_UPSCALER_MODE="58%"; shift ;;
+    --drops) export WINMAC_METALFX_DROPS=1; shift ;;
+    --cpu-times) export WINMAC_METAL_CPU_TIMES=1; shift ;;
+    --test-seconds) shift 2 ;;
+    --no-quit-apps) shift ;;
+    --prewarm-recent) export WINMAC_PREWARM="recent"; shift ;;
     --no-mods) unset WINEDLLOVERRIDES || true; shift ;;
     --mods) export WINEDLLOVERRIDES="xinput1_4=n,b"; shift ;;
-    *) echo "Unknown flag: $1" >&2; exit 2 ;;
+    -h|--help)
+      echo "ViceMac Rosetta Usage: $0 [--mods|--no-mods] [--fg2|--fg3|--fg4|--no-fg] [--skip-intro] [--30fps|--40fps|--uncap] [--54pct|--58pct] [--series-x-1080p] [--hdr|--sdr] [--fsr4|--no-fsr4] [--visual|--low-preset] [--crowd N] [--traffic N]"
+      exit 0
+      ;;
+    *) echo "Unknown flag: $1 (run with --help to see supported flags)" >&2; exit 2 ;;
   esac
 done
 
