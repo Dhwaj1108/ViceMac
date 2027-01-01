@@ -142,6 +142,7 @@ struct TelemetrySnapshot {
     var thermalLevel: Int = 0
     var repoCommit: String = "—"
     var latestFPS: String = "—"
+    var latestGpuMs: String = "—"
     var latestSwapMiB: String = "—"
     var latestGpuErrors: Int = -1
     var latestLogPath: String = ""
@@ -277,7 +278,11 @@ final class LauncherState: ObservableObject {
     let autoSetupLogPath: String = "\(NSHomeDirectory())/Library/Logs/ViceMac-setup.log"
 
     // In-app self-updater (GitHub Releases)
-    @Published var currentVersion: String = "0.1.30"
+    @Published var currentVersion: String = "0.1.31"
+    @Published var showGuide: Bool = false
+    @Published var saveBackupNote: String = ""
+    @Published var controlsDevice: String = "keyboard"
+    @Published var controlsContext: String = "foot"
     @Published var autoProfileLabel: String = "Auto-Detecting Chip…"
     @Published var latestReleaseTag: String = ""
     @Published var latestAppZipURL: String = ""
@@ -1888,12 +1893,19 @@ final class LauncherState: ObservableObject {
                 if !log.isEmpty {
                     let fpsLine = self.runShell("perl -pe 's/\\e\\[[0-9;]*m//g' '\(log)' | grep 'metal frame summary' | tail -n 1")
                     if !fpsLine.isEmpty {
-                        let fps = self.runShell("printf '%s' '\(fpsLine.replacingOccurrences(of: "'", with: ""))' | sed -n 's/.*fps=\\([0-9.]*\\).*/\\1/p'")
+                        let cleanLine = fpsLine.replacingOccurrences(of: "'", with: "")
+                        let fps = self.runShell("printf '%s' '\(cleanLine)' | sed -n 's/.*fps=\\([0-9.]*\\).*/\\1/p'")
                         snap.latestFPS = fps.isEmpty ? "—" : "\(fps) base"
-                        let sw = self.runShell("printf '%s' '\(fpsLine.replacingOccurrences(of: "'", with: ""))' | sed -n 's/.*swap=\\([0-9.]*\\).*/\\1/p'")
-                        snap.latestSwapMiB = sw.isEmpty ? "—" : "\(sw) MiB"
-                        let ge = self.runShell("printf '%s' '\(fpsLine.replacingOccurrences(of: "'", with: ""))' | sed -n 's/.*gpu_errors=\\([0-9]*\\).*/\\1/p'")
+                        let gms = self.runShell("printf '%s' '\(cleanLine)' | sed -n 's/.*gpu_ms=\\([0-9.]*\\).*/\\1/p'")
+                        snap.latestGpuMs = gms.isEmpty ? "—" : "\(gms) ms GPU"
+                        let ge = self.runShell("printf '%s' '\(cleanLine)' | sed -n 's/.*gpu_errors=\\([0-9]*\\).*/\\1/p'")
                         snap.latestGpuErrors = Int(ge) ?? -1
+                    }
+                    // Real swap lives in the companion *-watchdog.log written by launch-arm64.sh.
+                    let watchLog = log.replacingOccurrences(of: ".log", with: "-watchdog.log")
+                    if FileManager.default.fileExists(atPath: watchLog) {
+                        let sw = self.runShell("tail -n 20 '\(watchLog)' | sed -n 's/.*swap=\\([0-9.]*MiB\\).*/\\1/p' | tail -n 1")
+                        if !sw.isEmpty { snap.latestSwapMiB = sw }
                     }
                 }
             }
@@ -2475,6 +2487,57 @@ final class LauncherState: ObservableObject {
         NSWorkspace.shared.open(URL(fileURLWithPath: settingsPath))
     }
 
+    var saveDirPath: String {
+        "\(NSHomeDirectory())/Library/Application Support/WinMac/Saves/7952987A"
+    }
+
+    var saveBackupRootPath: String {
+        "\(NSHomeDirectory())/Library/Application Support/ViceMac/SaveBackups"
+    }
+
+    func backupSavesNow() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: saveDirPath) else {
+            statusLine = "No save folder found yet (play once to create saves)"
+            return
+        }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd_HHmmss"
+        let dest = "\(saveBackupRootPath)/\(fmt.string(from: Date()))"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            do {
+                try fm.createDirectory(atPath: self.saveBackupRootPath, withIntermediateDirectories: true)
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+                p.arguments = [self.saveDirPath, dest]
+                try p.run(); p.waitUntilExit()
+                DispatchQueue.main.async {
+                    if p.terminationStatus == 0 {
+                        self.saveBackupNote = "Saved \(fmt.string(from: Date()))"
+                        self.statusLine = "Saves backed up to SaveBackups/\((dest as NSString).lastPathComponent)"
+                    } else {
+                        self.statusLine = "Save backup failed (ditto exit \(p.terminationStatus))"
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.statusLine = "Save backup failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func openSavesFolder() {
+        try? FileManager.default.createDirectory(atPath: saveDirPath, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(URL(fileURLWithPath: saveDirPath))
+    }
+
+    func openSaveBackupsFolder() {
+        try? FileManager.default.createDirectory(atPath: saveBackupRootPath, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(URL(fileURLWithPath: saveBackupRootPath))
+    }
+
     func openModsFolder() {
         try? FileManager.default.createDirectory(atPath: modsPath, withIntermediateDirectories: true)
         NSWorkspace.shared.open(URL(fileURLWithPath: modsPath))
@@ -2505,6 +2568,9 @@ final class LauncherState: ObservableObject {
             PaletteCommand(id: "browse-game", title: "Browse Game Folder / .exe…", subtitle: "Manually pick game_scarlett_master.exe", symbol: "folder") { self.browseForGame() },
             PaletteCommand(id: "shaders-native", title: "Make Shaders Native (Pre-Translate)", subtitle: "GPU optimizer check + offline shader translation with ETA", symbol: "sparkles") { self.activeTab = "Shaders"; self.startShaderPrep(mode: "only") },
             PaletteCommand(id: "shaders-prewarm", title: "Prewarm Metal Pipelines", subtitle: "Rebuild Metal pipeline library (e.g. after macOS update)", symbol: "flame.fill") { self.activeTab = "Shaders"; self.startShaderPrep(mode: "pipelines") },
+            PaletteCommand(id: "controls", title: "Open Controls & Hotkeys Guide", subtitle: "Keyboard, Trackpad, DualSense & Xbox map", symbol: "gamecontroller.fill") { self.activeTab = "Controls" },
+            PaletteCommand(id: "guide", title: "Open First-Time Guide & FAQ", subtitle: "Plain-English setup steps, RAM note & troubleshooting", symbol: "book.fill") { self.showGuide = true },
+            PaletteCommand(id: "backup-saves", title: "Back Up Saves Now", subtitle: "Copies saves safely into ViceMac/SaveBackups", symbol: "externaldrive.badge.checkmark") { self.backupSavesNow() },
             PaletteCommand(id: "picture", title: "Open Picture & Graphics Settings", subtitle: "Sliders, FPS cap, HDR, Ray tracing, Screen & HUD", symbol: "slider.horizontal.3") { self.activeTab = "Picture" },
             PaletteCommand(id: "install-mods", title: "Install / Update Kerosene + ViceHook", subtitle: "1-click official release with SHA-256 verification", symbol: "arrow.down.circle.fill") { self.activeTab = "Mods"; self.installOfficialMods() },
             PaletteCommand(id: "import-mods", title: "Import Mod Zip / Folder…", subtitle: "Offline install into ~/Games/GTAVI_Mods", symbol: "square.and.arrow.down") { self.importModArchiveOrFolder() },
@@ -2596,6 +2662,9 @@ struct ContentView: View {
 
             if state.showPalette {
                 commandPaletteOverlay
+            }
+            if state.showGuide {
+                guideOverlay
             }
             if let warn = state.memoryWarning {
                 memoryWarningOverlay(warn)
@@ -2744,6 +2813,22 @@ struct ContentView: View {
             }
             Spacer()
             Button {
+                state.showGuide = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "book.fill").font(.system(size: 11))
+                    Text("Guide").font(.system(size: 11.5, weight: .semibold))
+                }
+                .foregroundColor(.white.opacity(0.88))
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(Color.white.opacity(0.09))
+                .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("First-time guide & troubleshooting")
+
+            Button {
                 state.checkForAppUpdate(silent: false)
             } label: {
                 Image(systemName: state.updateAvailable ? "arrow.down.app.fill" : "arrow.clockwise")
@@ -2769,6 +2854,7 @@ struct ContentView: View {
     private var sidebar: some View {
         let tabs: [(String, String)] = [
             ("Home", "play.fill"),
+            ("Controls", "gamecontroller.fill"),
             ("Picture", "display"),
             ("Shaders", "sparkles"),
             ("Setup", "checklist"),
@@ -2918,6 +3004,8 @@ struct ContentView: View {
                     setupTab
                 } else if state.activeTab == "Home" {
                     homeTab
+                } else if state.activeTab == "Controls" {
+                    controlsTab
                 } else if state.activeTab == "Picture" {
                     pictureTab
                 } else if state.activeTab == "Shaders" {
@@ -3421,7 +3509,7 @@ struct ContentView: View {
 
                 summaryCard(icon: "clock", iconBg: Color.orange.opacity(0.25), iconColor: Color.yellow,
                             title: "Last session", actionLabel: "Logs ›",
-                            headline: state.telemetry.latestFPS == "—" ? "No run yet" : state.telemetry.latestFPS,
+                            headline: state.telemetry.latestFPS == "—" ? "No run yet" : (state.telemetry.latestGpuMs == "—" ? state.telemetry.latestFPS : "\(state.telemetry.latestFPS) · \(state.telemetry.latestGpuMs)"),
                             line1: "Swap \(state.telemetry.latestSwapMiB) • \(state.telemetry.latestGpuErrors >= 0 ? "\(state.telemetry.latestGpuErrors) GPU errors" : "Ready")",
                             line2: "Chip: \(state.telemetry.gpuName)\(state.telemetry.gpuCores > 0 ? " · \(state.telemetry.gpuCores) cores" : "")") {
                     state.openLatestLog()
@@ -3442,6 +3530,10 @@ struct ContentView: View {
                     Text("Ready check").font(.system(size: 12.5, weight: .bold)).foregroundColor(.white)
                     Button("Make Native") { state.activeTab = "Shaders"; state.startShaderPrep(mode: "only") }
                         .buttonStyle(.plain).font(.system(size: 11.5)).foregroundColor(state.theme.accentB)
+                    Button("Back Up Saves") { state.backupSavesNow() }
+                        .buttonStyle(.plain).font(.system(size: 11.5)).foregroundColor(.white.opacity(0.68))
+                    Button("Guide") { state.showGuide = true }
+                        .buttonStyle(.plain).font(.system(size: 11.5)).foregroundColor(.white.opacity(0.68))
                     Button("Update Repo") { state.runUpdate() }
                         .buttonStyle(.plain).font(.system(size: 11.5)).foregroundColor(.white.opacity(0.58))
                     Button("Bug Report .zip") { state.createBugReport() }
@@ -3656,6 +3748,18 @@ struct ContentView: View {
                     .font(.system(size: 12))
                     .foregroundColor(.white.opacity(0.88))
             }
+
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
+                Text("What is finished stays. You can pause, stop, or close anytime and continue later. If you just want to try the game fast, you can also hit Play directly — shaders warm automatically during launch.")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.white.opacity(0.78))
+                Spacer()
+            }
+            .padding(10)
+            .background(Color.green.opacity(0.08))
+            .overlay(glassBorder(Color.green.opacity(0.28), radius: 11))
+            .clipShape(RoundedRectangle(cornerRadius: 11))
 
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -3880,6 +3984,18 @@ struct ContentView: View {
             toolRow("Install / Repair ARM64 Wine", "Runs tools/macos/setup-arm64.sh (for GPTK 4.0 beta 4 / Native ARM64 Wine).", "cpu.fill") { state.installArm64Wine() }
             toolRow("Install / Repair Rosetta Wine Fallback", "Runs ./setup.sh if you prefer Rosetta 2 / CrossOver Wine instead of ARM64.", "arrow.triangle.branch") { state.installRosettaWine() }
             toolRow("Rescan Game Files", "Searches ~/Games, ~/Downloads, ~/Desktop, ~/Documents, and external SSDs for game_scarlett_master.exe.", "sparkle.magnifyingglass") { state.scanForGame() }
+            toolRow("First-Time Guide & FAQ", "Simple 5-step walkthrough, RAM note, shader explainer, and quick fixes for beginners.", "book.fill") {
+                state.showGuide = true
+            }
+            toolRow("Back Up Saves Now", state.saveBackupNote.isEmpty ? "Copies your saves safely into ~/Library/Application Support/ViceMac/SaveBackups/ (never deletes originals)." : "Last backup: \(state.saveBackupNote) • Click to back up again.", "externaldrive.badge.checkmark") {
+                state.backupSavesNow()
+            }
+            toolRow("Open Saves Folder", "Opens ~/Library/Application Support/WinMac/Saves/7952987A in Finder.", "folder.badge.person.crop") {
+                state.openSavesFolder()
+            }
+            toolRow("Open Save Backups Folder", "Opens ~/Library/Application Support/ViceMac/SaveBackups in Finder.", "clock.arrow.circlepath") {
+                state.openSaveBackupsFolder()
+            }
             toolRow("Export Anonymized Bug Report (.zip)", "Packs latest session log, watchdog, settings.ini, M5 specs, and mod hashes.", "ladybug.fill") { state.createBugReport() }
             toolRow("Update ViceMac (Preserve Saves & Shaders)", "Runs presets/16gb-m5/update.sh without wiping game files or pipeline caches.", "arrow.triangle.2.circlepath") { state.runUpdate() }
             toolRow("Open Latest Benchmark Log", "Opens your newest gtavi-arm64-*.log.", "doc.text") { state.openLatestLog() }
@@ -3912,6 +4028,186 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
+    private var controlsTab: some View {
+        let devices: [(String, String)] = [("keyboard", "Keyboard & Trackpad"), ("dualsense", "DualSense / DS4"), ("xbox", "Xbox Controller")]
+        let contexts: [(String, String)] = [("foot", "On Foot"), ("car", "Car / Boat"), ("air", "Aircraft")]
+        let rows: [(String, String)] = {
+            if state.controlsDevice == "keyboard" {
+                switch state.controlsContext {
+                case "car":
+                    return [
+                        ("W / S", "Accelerate / Brake & Reverse"),
+                        ("A / D", "Steer Left / Right"),
+                        ("Space", "Handbrake"),
+                        ("F", "Enter / Exit Vehicle"),
+                        ("Mouse / Trackpad", "Look Around"),
+                        ("Shift / Z", "Nitro / Horn or Look Behind (varies)"),
+                        ("F9 / F10", "Cycle HUD / Live Graphics & FG Menu"),
+                    ]
+                case "air":
+                    return [
+                        ("W / S", "Throttle Up / Down"),
+                        ("A / D", "Yaw Left / Right"),
+                        ("↑ / ↓ Arrows", "Pitch Forward / Back (Inverted for heli)"),
+                        ("← / → Arrows", "Roll Left / Right"),
+                        ("F", "Enter / Exit Aircraft"),
+                        ("Z / T", "Left / Right Trigger (LT / RT)"),
+                        ("F9 / F10", "Cycle HUD / Live Graphics & FG Menu"),
+                    ]
+                default:
+                    return [
+                        ("W A S D", "Walk / Move"),
+                        ("Shift", "Run / Sprint"),
+                        ("Space", "Jump / Climb"),
+                        ("F", "Get In / Interact"),
+                        ("Z (Aim Toggle)", "Left Trigger (LT) — Trackpad friendly"),
+                        ("T / Click", "Right Trigger (RT) — Shoot / Action"),
+                        ("F9 / F10 / ⌘K", "Cycle HUD / Live Menu / Launcher Search"),
+                    ]
+                }
+            } else {
+                let isPS = state.controlsDevice == "dualsense"
+                switch state.controlsContext {
+                case "car":
+                    return [
+                        (isPS ? "R2 / L2" : "RT / LT", "Accelerate / Brake & Reverse"),
+                        (isPS ? "L Stick" : "LS", "Steer"),
+                        (isPS ? "R1" : "RB", "Handbrake"),
+                        (isPS ? "△" : "Y", "Enter / Exit Vehicle"),
+                        (isPS ? "R Stick" : "RS", "Camera"),
+                        (isPS ? "R3" : "RS Click", "Look Behind"),
+                        ("F9 / F10", "Cycle HUD / Live Menu (Mac keyboard)"),
+                    ]
+                case "air":
+                    return [
+                        (isPS ? "R2 / L2" : "RT / LT", "Throttle / Descend"),
+                        (isPS ? "L Stick" : "LS", "Pitch & Roll"),
+                        (isPS ? "L1 / R1" : "LB / RB", "Yaw Left / Right"),
+                        (isPS ? "△" : "Y", "Exit Aircraft"),
+                        (isPS ? "R Stick" : "RS", "Camera"),
+                        ("F9 / F10", "Cycle HUD / Live Menu (Mac keyboard)"),
+                    ]
+                default:
+                    return [
+                        (isPS ? "L Stick / L3" : "LS / LS Click", "Walk / Run"),
+                        (isPS ? "R Stick / R3" : "RS / RS Click", "Camera / Look Behind"),
+                        (isPS ? "L2 / R2" : "LT / RT", "Aim / Shoot"),
+                        (isPS ? "L1 / R1" : "LB / RB", "Weapon Wheel (hold) / Cover"),
+                        (isPS ? "△ / □" : "Y / X", "Interact / Melee Hit"),
+                        (isPS ? "× / ○" : "A / B", "Jump & Climb / Crouch"),
+                        (isPS ? "D-Pad ↑ / →" : "D-Pad Up / Right", "Phone / Radio"),
+                    ]
+                }
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Controls & Hotkeys").font(.system(size: 16, weight: .bold)).foregroundColor(.white)
+                    Text("Quick cheat-sheet for MacBook keyboard/trackpad and controllers. Customize bindings in controls.ini anytime.")
+                        .font(.system(size: 11.5)).foregroundColor(.white.opacity(0.62))
+                }
+                Spacer()
+            }
+
+            HStack(spacing: 8) {
+                ForEach(devices, id: \.0) { id, label in
+                    pillChoice(label, active: state.controlsDevice == id) { state.controlsDevice = id }
+                }
+                Spacer()
+                ForEach(contexts, id: \.0) { id, label in
+                    pillChoice(label, active: state.controlsContext == id) { state.controlsContext = id }
+                }
+            }
+
+            VStack(spacing: 8) {
+                ForEach(rows, id: \.0) { key, desc in
+                    HStack(spacing: 12) {
+                        Text(key)
+                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                            .foregroundColor(state.theme.accentB)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .frame(minWidth: 150, alignment: .leading)
+                            .background(Color.white.opacity(0.08))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        Text(desc)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(.white.opacity(0.88))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(state.theme.cardBg)
+                    .overlay(glassBorder(radius: 10))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+            }
+
+            HStack(spacing: 10) {
+                Image(systemName: "info.circle.fill").foregroundColor(state.theme.accentA)
+                Text("Tip: On a MacBook without a mouse, Aim Toggle is ON by default so you can press Z once to aim instead of holding two trackpad corners. Press fn+F10 in-game for the live Frame Gen menu.")
+                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.75))
+                Spacer()
+            }
+            .padding(11)
+            .background(state.theme.cardBg)
+            .overlay(glassBorder(radius: 11))
+            .clipShape(RoundedRectangle(cornerRadius: 11))
+        }
+    }
+
+    private var guideOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.62).ignoresSafeArea().onTapGesture { state.showGuide = false }
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Image(systemName: "book.fill").font(.system(size: 17)).foregroundColor(state.theme.accentB)
+                    Text("First-Time Guide & FAQ").font(.system(size: 16, weight: .black)).foregroundColor(.white)
+                    Spacer()
+                    Button("Done") { state.showGuide = false }.buttonStyle(.borderedProminent)
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        guideItem("1. Setup (One Time Only)",
+                                  "Open Setup → complete the 4 items in 'Your part' (Xcode CLT, Rosetta 2, Homebrew, Apple GPTK 4 DMG) → click 'RUN 1-CLICK AUTO SETUP'. Then pick your game folder containing game_scarlett_master.exe and shaders.rpf.")
+                        guideItem("2. First Launch Takes 2–6 Minutes (Normal!)",
+                                  "A black screen or fps=0 right after pressing Play is normal while shaders warm up. Leave Terminal open — later launches start much faster.")
+                        guideItem("3. Optional: Shaders → Make Native",
+                                  "Translates shaders ahead of play so driving won't stutter. ViceMac checks your GPU cores first and shows a live ETA countdown. What is finished stays — safe to Pause or stop anytime and resume later.")
+                        guideItem("4. GPU Memory vs Activity Monitor Total RAM",
+                                  "Our memory check estimates only the game's GPU budget. Activity Monitor's total 'Memory Used' also counts macOS, Wine/runtime overhead, and open apps like Chrome/Discord. Close heavy apps before playing on 16 GB Macs.")
+                        guideItem("5. Series S vs Series X & Ray Tracing on 16 GB",
+                                  "Balanced Daily (Series S) gives the coolest, smoothest FPS on M1–M5 16 GB Macs. Series X and Ray tracing look sharper/richer but use more memory and heat — Series X is ideal on 24 GB+ Macs.")
+                        guideItem("6. Privacy, Saves & Updates",
+                                  "ViceMac never uploads your game files or shaders — everything stays locally on your Mac. Back up saves anytime in Tools → Back Up Saves Now, and revert an app update with Tools → Go Back to Previous Version.")
+                        guideItem("7. If Something Fails",
+                                  "Check Tools → Open Latest Benchmark Log or click Bug Report .zip (anonymized). For mods, make sure ViceHook.ini has storage_hook=0 (click Fix Now in Mods).")
+                    }
+                    .padding(.vertical, 4)
+                }
+                .frame(maxHeight: 410)
+            }
+            .padding(20)
+            .frame(width: 590)
+            .background(state.theme.bgTop.opacity(0.97))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(state.theme.gradient, lineWidth: 1.5))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .shadow(color: .black.opacity(0.68), radius: 30, y: 12)
+        }
+    }
+
+    private func guideItem(_ title: String, _ body: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: 13, weight: .bold)).foregroundColor(state.theme.accentA)
+            Text(body).font(.system(size: 11.5)).foregroundColor(.white.opacity(0.82)).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.055))
+        .overlay(glassBorder(radius: 10))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
     private var footerBar: some View {
         HStack {
             Text(state.statusLine).font(.system(size: 11)).foregroundColor(.white.opacity(0.75))
@@ -3932,8 +4228,10 @@ struct ContentView: View {
                     Image(systemName: "memorychip.fill").font(.system(size: 18)).foregroundColor(.orange)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Memory is tight before launch").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
-                        Text(String(format: "Preset needs ~%.1f GB of your %.0f GB. Open apps hold %.1f GB.", warn.gameGB, warn.macGB, warn.totalAppsGB))
-                            .font(.system(size: 11.5)).foregroundColor(.white.opacity(0.7))
+                        Text(String(format: "Estimated GPU/game memory: ~%.1f GB of your %.0f GB. Open apps hold %.1f GB.", warn.gameGB, warn.macGB, warn.totalAppsGB))
+                            .font(.system(size: 11.5)).foregroundColor(.white.opacity(0.74))
+                        Text("Note: Activity Monitor's total 'Memory Used' also includes macOS, Wine/runtime overhead, and background apps.")
+                            .font(.system(size: 10.5)).foregroundColor(.white.opacity(0.55))
                     }
                     Spacer()
                 }

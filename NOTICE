@@ -144,6 +144,10 @@ https://github.com/dartersfloss/hayt
   direct-mapped cache (adapted from hayt #187, c220397a).
 - tools/metal/bridge/mtl4-cmd-state.h: rate-limit memory dump on Metal 4 GPU
   fault bursts (adapted from hayt #186, 0c2d1c68).
+- tools/metal/bridge/tile-kinds.h: measured 16:9 tile-size classes for
+  1472x828, 1600x900, and 1120x630 (adapted from hayt #200, f60be57).
+- tools/macos/vicemac-app/ViceMacApp.swift: GPU memory vs total system RAM
+  clarity note (inspired by hayt #205, 7c9e6ed).
 
 ----------------------------------------------------------------------
 TheHandsomeShr3k/HybridMac (GPL-3.0-or-later)
