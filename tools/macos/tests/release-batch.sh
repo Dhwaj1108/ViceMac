@@ -136,6 +136,12 @@ int main(void)
         CHECK(atomic_load(&tex_heap_free_gen) == gen_before + 1);
         CHECK(atomic_load(&mem_tex) == 0);
         CHECK(n_prune == 1);
+        // The release above claimed 2 s. A stale sample must not move that deadline back.
+        CHECK(!batch_claim_prune(1999999999ull));
+        CHECK(!batch_claim_prune(2499999999ull));
+        CHECK(batch_claim_prune(2500000000ull));
+        CHECK(!batch_claim_prune(2500000000ull));
+        puts("release-batch: stale sample and 500 ms boundary passed");
         CHECK(n_conc == 1 && n_ps == 1 && n_alias == 1 && n_shadow == 1 && n_pass_reuse == 1 && n_direct == 1 && n_unres == 1);
         puts("release-batch: Metal view-pool and hook checks passed");
     }

@@ -1,3 +1,13 @@
+static int batch_claim_prune(u64 now)
+{
+    static _Atomic u64 last_prune_ns = 0;
+    u64 last = atomic_load_explicit(&last_prune_ns, memory_order_relaxed);
+    // Another caller may have claimed a later sample before this load. Avoid unsigned wrap.
+    return now >= last && now - last >= 500000000ull
+        && atomic_compare_exchange_strong_explicit(&last_prune_ns, &last, now,
+                                                   memory_order_relaxed, memory_order_relaxed);
+}
+
 // 32: releases a batch of handles in one Wine unix call (`WINMAC_METAL_RELEASE_BATCH=1`).
 // Chunks Objective-C autorelease pools, batches residency removals under one lock hold,
 // bumps `tex_heap_free_gen` once after the batch so `WINMAC_METAL_TEX_HEAP_CACHE=1` is not
@@ -88,11 +98,7 @@ static NTSTATUS release_batch(void *p)
         // Time-gate passive release-triggered pruning (500 ms) so high-rate streaming
         // releases do not repeatedly contend on tex/buf/as heap locks. The memory governor
         // still calls prune_empty_tex_heaps() immediately whenever over budget.
-        static _Atomic u64 batch_last_prune_ns = 0;
-        u64 now = now_ns(), last = atomic_load_explicit(&batch_last_prune_ns, memory_order_relaxed);
-        if (now - last >= 500000000ull
-            && atomic_compare_exchange_strong_explicit(&batch_last_prune_ns, &last, now,
-                                                       memory_order_relaxed, memory_order_relaxed)) {
+        if (batch_claim_prune(now_ns())) {
             @autoreleasepool {
                 prune_empty_tex_heaps();
             }
