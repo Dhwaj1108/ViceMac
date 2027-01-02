@@ -68,7 +68,7 @@ cat > "$OUT_APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.32</string>
+  <string>0.1.33</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>LSMinimumSystemVersion</key>
@@ -89,10 +89,21 @@ if [[ -d "$REPO_ROOT/presets/16gb-m5/xinput-proxy" ]]; then
      "$OUT_APP/Contents/Resources/xinput-proxy/"
 fi
 
-swiftc -O -parse-as-library \
+# Pin deployment target so builds on macOS betas (e.g. 27.4) open on macOS 14.0–27.x+.
+MIN_MACOS="14.0"
+swiftc -O -parse-as-library -target "arm64-apple-macosx${MIN_MACOS}" \
   -framework AppKit -framework SwiftUI -framework CryptoKit -framework Metal \
   "$SCRIPT_DIR/ViceMacApp.swift" \
   -o "$OUT_APP/Contents/MacOS/ViceMac"
+
+# Verify Mach-O minos matches LSMinimumSystemVersion so incompatible builds never ship.
+if command -v vtool >/dev/null 2>&1; then
+  ACTUAL_MINOS="$(vtool -show-build "$OUT_APP/Contents/MacOS/ViceMac" | awk '/minos/ {print $2; exit}')"
+  if [[ "$ACTUAL_MINOS" != "$MIN_MACOS" ]]; then
+    echo "[error] ViceMac binary minos=$ACTUAL_MINOS (expected $MIN_MACOS)" >&2
+    exit 1
+  fi
+fi
 
 chmod +x "$OUT_APP/Contents/MacOS/ViceMac"
 codesign --force --deep --sign - "$OUT_APP" >/dev/null 2>&1 || true
