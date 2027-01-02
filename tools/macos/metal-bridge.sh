@@ -4011,6 +4011,7 @@ static void mtl4_fill_color_attachments(MTL4RenderPipelineColorAttachmentDescrip
 #include "wire-overlay.h"
 #include "cones-smooth.h"
 #include "character-graph.h"
+#include "lamp-grid.h"
 static NTSTATUS make_graphics(void *p)
 {
     struct graphics_args *a = p;
@@ -4019,7 +4020,8 @@ static NTSTATUS make_graphics(void *p)
     // WINMAC_METAL_BOUNDS_FOR names render programs too: every stage of this pipeline keeps its bounds checks.
     keep_bounds = (a->kind & KEEP_BOUNDS) != 0;
     int wire = (a->kind & WIRE_OVERLAY) != 0;
-    a->kind &= ~(ONLY_CACHED | WIRE_OVERLAY | KEEP_BOUNDS);
+    int apart = (a->kind & APART) != 0;
+    a->kind &= ~(ONLY_CACHED | WIRE_OVERLAY | KEEP_BOUNDS | APART);
     @autoreleasepool {
         u64 t = now_ns();
         NSString *json = nil;
@@ -4121,6 +4123,7 @@ static NTSTATUS make_graphics(void *p)
                         d4.alphaToCoverageState = a->alpha_to_coverage ? MTL4AlphaToCoverageStateEnabled : MTL4AlphaToCoverageStateDisabled;
                         d4.rasterizationEnabled = YES;
                         d4.inputPrimitiveTopology = (MTLPrimitiveTopologyClass)a->topology;
+                        if (lg_may(apart, a->kind)) d4.maxVertexAmplificationCount = 2;
                         if (vdesc) d4.vertexDescriptor = vdesc;
                         pipeline = mtl4_build_render_pipeline(ARCHIVE_KIND_RENDER, "render-mtl4", d4, &error);
                         if (pipeline && prebuild_mode()) {
@@ -4148,6 +4151,7 @@ static NTSTATUS make_graphics(void *p)
                     d.rasterSampleCount = a->samples ? a->samples : 1;
                     d.alphaToCoverageEnabled = a->alpha_to_coverage != 0;
                     d.inputPrimitiveTopology = (MTLPrimitiveTopologyClass)a->topology;
+                    if (lg_may(apart, a->kind)) d.maxVertexAmplificationCount = 2;
                     if (vdesc) d.vertexDescriptor = vdesc;
                     if (!mtl4_compiler_active && use_binary_archive_kind(ARCHIVE_KIND_RENDER)) {
                         d.binaryArchives = read_archives_by_kind[ARCHIVE_KIND_RENDER];

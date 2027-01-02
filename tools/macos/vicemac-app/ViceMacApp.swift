@@ -278,7 +278,7 @@ final class LauncherState: ObservableObject {
     let autoSetupLogPath: String = "\(NSHomeDirectory())/Library/Logs/ViceMac-setup.log"
 
     // In-app self-updater (GitHub Releases)
-    @Published var currentVersion: String = "0.1.33"
+    @Published var currentVersion: String = "0.1.34"
     @Published var showGuide: Bool = false
     @Published var saveBackupNote: String = ""
     @Published var controlsDevice: String = "keyboard"

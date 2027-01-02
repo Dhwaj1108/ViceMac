@@ -425,6 +425,9 @@ pub(crate) const WIRE_OVERLAY: u64 = 1 << 34;
 /// Set in `Call::Pipeline`'s `kind`: converted with bounds checks where `WINMAC_METAL_BOUNDS` leaves them out
 /// (tools/metal/bridge/kept-bounds.h). A library built before refuses the kind.
 pub(crate) const KEEP_BOUNDS: u64 = 1 << 36;
+/// `GraphicsArgs::kind` flag: its draws may be spread across separate render-target layers so all GPU cores
+/// share targetless lamp-grid sorting passes (`WINMAC_M4_GRID_LAYERS`, tools/metal/bridge/lamp-grid.h).
+pub(crate) const APART: u64 = 1 << 37;
 
 #[repr(C)]
 pub(crate) struct PipelineArgs {

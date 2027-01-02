@@ -470,6 +470,8 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         MTLScissorRect cur_scs[16];
         u64 cur_sc_n = 0;
         u64 pass_w = 0, pass_h = 0, fp_rp = 0;
+        int lamp_layers = 0;
+        uint32_t lamp_at = 0;
         MTL4RenderPassDescriptor *fg_pass_desc = nil;
         NSUInteger fg_pass_w = 0, fg_pass_h = 0, fg_pass_arr = 1;
         unsigned fg_pipe_writes = 0, fg_draw_writes = 0;
@@ -527,7 +529,14 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             gt_n++; gt_cur = NULL; \
         } \
         render_dirty = 0; rect_expanded_next = 0; r_draws = 0; pass_w = 0; pass_h = 0; \
+        lamp_layers = 0; lamp_at = 0; \
         cur_begin = NULL; M4_RESET_R(); \
+    } \
+} while (0)
+#define M4_LAMP_NEXT(enc) do { \
+    if (lamp_layers) { \
+        const MTLVertexAmplificationViewMapping _lg_next = { 0, lamp_at++ % (uint32_t)lamp_layers }; \
+        [(enc) setVertexAmplificationCount:1 viewMappings:&_lg_next]; \
     } \
 } while (0)
 #define M4_END_CE4() do { \
@@ -910,7 +919,10 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                                 gt_n++; gt_cur = NULL;
                             }
                             BOOL more_splits = mtl4_pass_has_inpass_split(w, peek, a->words) ? YES : NO;
-                            MTL4RenderPassDescriptor *reopen = mtl4_make_render_pass_desc(saved_begin, YES, more_splits);
+                            MTL4RenderPassDescriptor *reopen = lamp_layers
+                                ? mtl4_new_render_pass_desc(saved_begin, YES, more_splits)
+                                : mtl4_make_render_pass_desc(saved_begin, YES, more_splits);
+                            if (lamp_layers) reopen.renderTargetArrayLength = (NSUInteger)lamp_layers;
                             if (gt4_heap && gt_n < GT_MAX) {
                                 [cb4 writeTimestampIntoHeap:(id<MTL4CounterHeap>)gt4_heap atIndex:(NSUInteger)(2 * gt_n)];
                                 gt_cur = &gt_rec[gt_n]; memset(gt_cur, 0, sizeof(*gt_cur)); M4_GT_PRE();
@@ -1328,6 +1340,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 for (u64 r = 0; r < records; r++) {
                     u64 rec = off + 20 * r;
                     if (o[0] == 0 || (o[0] == 1 && rect_expanded_next)) {
+                        M4_LAMP_NEXT(r4);
                         [r4 drawPrimitives:(MTLPrimitiveType)o[8] indirectBuffer:(sgpu + rec)];
                     } else if (o[0] == 1) {
                         __unsafe_unretained id<MTLBuffer> ib = OBJ(o[10]);
@@ -1335,6 +1348,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                         u64 ib_align = is_u32 ? 3ull : 1ull;
                         u64 ib_len = (ib && o[11] < ib.length) ? ((ib.length - o[11]) & ~ib_align) : 0;
                         if (ib_len) {
+                            M4_LAMP_NEXT(r4);
                             [r4 drawIndexedPrimitives:(MTLPrimitiveType)o[8]
                                             indexType:is_u32 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16
                                           indexBuffer:(ib.gpuAddress + o[11])
@@ -1716,7 +1730,22 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 M4_END_CE4();
                 BOOL will_split = (pass_has & PASS_UNKNOWN) ? mtl4_pass_has_inpass_split(w, at + len, a->words) != 0
                                                             : (pass_has & PASS_SPLITS) != 0;
-                MTL4RenderPassDescriptor *rpd4 = mtl4_make_render_pass_desc(o, NO, will_split);
+                uint32_t lg_atts = (o[40] ? 256u : 0u) | (o[44] ? 512u : 0u);
+                for (int i = 0; i < 8; i++) if (o[5 * i]) lg_atts |= 1u << i;
+                lamp_layers = lg_layers(o[48], o[49], o[50], o[51], lg_atts);
+                lamp_at = 0;
+                MTL4RenderPassDescriptor *rpd4 = lamp_layers
+                    ? mtl4_new_render_pass_desc(o, NO, will_split)
+                    : mtl4_make_render_pass_desc(o, NO, will_split);
+                if (lamp_layers) {
+                    rpd4.renderTargetArrayLength = (NSUInteger)lamp_layers;
+                    static int lg_said;
+                    if (!lg_said) {
+                        lg_said = 1;
+                        fprintf(stderr, "winmac_metal: lamps sorted into grid across %d layers, %llux%llu cells (WINMAC_M4_GRID_LAYERS)\n",
+                                lamp_layers, o[48], o[49]);
+                    }
+                }
                 uint32_t survey = 0, tile_side = 0;
                 if (count_tiles) {
                     const struct tile_draw_counts tdraws = tile_collect_draws(w, at + len, a->words);
@@ -1919,6 +1948,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 m4q_note_work(M4Q_DRAW, 0);
                 render_dirty = 1; r_draws++;
                 FP_COUNT(fp_rp); FP_ADD(fp_rp, o[3]);
+                M4_LAMP_NEXT(r4);
                 [r4 drawPrimitives:(MTLPrimitiveType)o[0]
                        vertexStart:(NSUInteger)o[1]
                        vertexCount:(NSUInteger)o[2]
@@ -1939,6 +1969,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 u64 ib_align = is_u32 ? 3ull : 1ull;
                 u64 ib_len = (ib && o[4] < ib.length) ? ((ib.length - o[4]) & ~ib_align) : 0;
                 if (ib_len) {
+                    M4_LAMP_NEXT(r4);
                     [r4 drawIndexedPrimitives:(MTLPrimitiveType)o[0]
                                    indexCount:(NSUInteger)o[1]
                                     indexType:is_u32 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16

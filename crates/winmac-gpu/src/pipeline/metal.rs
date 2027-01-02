@@ -175,6 +175,52 @@ fn volume_draw(r: &D3D12_RASTERIZER_DESC, t: &RenderTargets, vertex: bool, input
         && t.stencil == 0
 }
 
+/// Whether the first stage's container outputs `SV_RenderTargetArrayIndex` (`D3D_NAME_RENDER_TARGET_ARRAY_INDEX = 4`).
+/// Returns `true` conservatively when the container or signature part cannot be parsed.
+fn outputs_layer_index(container: &[u8]) -> bool {
+    const LAYER: u32 = 4;
+    const ELEMENT: usize = 32;
+    let Ok(parsed) = winmac_shader::dxbc::Container::parse(container) else {
+        return true;
+    };
+    let word = |b: &[u8], at: usize| b.get(at..at + 4).map(|w| u32::from_le_bytes(w.try_into().expect("4 bytes")));
+    parsed
+        .parts
+        .iter()
+        .filter(|p| matches!(p.fourcc, winmac_shader::dxbc::FourCC::OSG1 | winmac_shader::dxbc::FourCC::PSG1))
+        .any(|p| {
+            let Some(n) = word(p.data, 0) else { return true };
+            (0..n as usize).any(|i| word(p.data, 8 + ELEMENT * i + 12).is_none_or(|meaning| meaning == LAYER))
+        })
+}
+
+/// Whether a targetless conservative lamp-sorting render pipeline may fan its draws across
+/// separate render-target layers so all GPU cores share the work (`WINMAC_M4_GRID_LAYERS`,
+/// `tools/metal/bridge/lamp-grid.h`).
+fn lamp_grid_apart(
+    g: &GraphicsState,
+    targets: &RenderTargets,
+    plain_triangles: bool,
+    has_pixel: bool,
+    holds_locks: bool,
+    first_container: &[u8],
+) -> bool {
+    if g.rasterizer.ConservativeRaster.0 == 0
+        || !plain_triangles
+        || g.rasterizer.FillMode == D3D12_FILL_MODE_WIREFRAME
+        || g.samples.Count > 1
+        || g.targets.NumRenderTargets != 0
+        || targets.colors.iter().any(|&c| c != 0)
+        || targets.depth != 0
+        || targets.stencil != 0
+        || !has_pixel
+        || holds_locks
+    {
+        return false;
+    }
+    !outputs_layer_index(first_container)
+}
+
 /// [`volume_draw`] with a pixel program that runs the same over the grid's rectangles ([`conservative_grid_on`]).
 fn conservative_grid(r: &D3D12_RASTERIZER_DESC, t: &RenderTargets, vertex: bool, inputs: usize, pixel: Option<&[u8]>) -> bool {
     volume_draw(r, t, vertex, inputs) && pixel.is_some_and(winmac_shader::emit::only_flat_inputs)
@@ -870,6 +916,15 @@ impl MetalPipeline {
         };
         let geometry_bytes = geometry.clone();
         let keep = shaders.iter().any(|s| keeps_bounds(&s.hash));
+        let holds_locks = stages.iter().any(|(s, _)| s.translated().is_none_or(|t| t.host.view_marks));
+        let apart = lamp_grid_apart(
+            g,
+            &targets,
+            geometry.is_none() && !is_mesh && rect_inputs.is_empty() && matches!(g.topology.0, 0 | 3),
+            fragment.is_some(),
+            holds_locks,
+            &containers[0],
+        );
         let result = match glass.as_deref() {
             Some(bytes) => m.render_pipeline_with(first, Some(bytes), &targets, &inputs, keep).or_else(|error| {
                 // An early cache-only miss is retried at first use. The caller
@@ -880,7 +935,13 @@ impl MetalPipeline {
                 tracing::warn!(%error, "WINMAC_GLASS_LIMIT: retrying the original pipeline");
                 m.render_pipeline_with(first, fragment, &targets, &inputs, keep)
             }),
-            None => m.render_pipeline_with(first, fragment, &targets, &inputs, keep),
+            None => m.render_pipeline_with_flags(first, fragment, &targets, &inputs, keep, apart).or_else(|error| {
+                if !apart || !error.starts_with("pipeline kind") {
+                    return Err(error);
+                }
+                tracing::warn!(?shaders, "WINMAC_M4_GRID_LAYERS: Metal bridge predates APART; building without vertex amplification");
+                m.render_pipeline_with(first, fragment, &targets, &inputs, keep)
+            }),
         };
         // The same pipeline without the grid's geometry shader: for draws that are no triangle lists, and in its
         // place where Metal refuses it.

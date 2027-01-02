@@ -241,8 +241,32 @@ export WINMAC_METAL_RELEASE_BATCH="${WINMAC_METAL_RELEASE_BATCH:-1}"
 export WINMAC_METAL_UNMAP_BATCH="${WINMAC_METAL_UNMAP_BATCH:-1}"
 export WINMAC_DSP_ASYNC="${WINMAC_DSP_ASYNC:-0}"
 export RAYS="${RAYS:-0}"
+# Auto-enable Stage 3 RT refit, buffer copy, compaction, and top-level refit cadence
+# whenever WINMAC_METAL_RT is active directly (without going through RAYS=1 / rays.sh).
+if { [ -n "${WINMAC_METAL_RT:-}" ] && [ "${WINMAC_METAL_RT:-0}" != "0" ]; } || [ "${RAYS:-0}" != "0" ]; then
+  export WINMAC_METAL_RT_REFIT="${WINMAC_METAL_RT_REFIT:-1}"
+  export WINMAC_METAL_RT_COPY="${WINMAC_METAL_RT_COPY:-1}"
+  export WINMAC_METAL_RT_COMPACT="${WINMAC_METAL_RT_COMPACT:-1}"
+  if [ "$IS_M12" -eq 1 ]; then
+    export WINMAC_METAL_RT_TOP_REFIT="${WINMAC_METAL_RT_TOP_REFIT:-120}"
+  else
+    case "$CHIP_BRAND" in
+      *"Apple M5"*) export WINMAC_METAL_RT_TOP_REFIT="${WINMAC_METAL_RT_TOP_REFIT:-12}" ;;
+      *)            export WINMAC_METAL_RT_TOP_REFIT="${WINMAC_METAL_RT_TOP_REFIT:-120}" ;;
+    esac
+  fi
+  if [ "$RAM_GB" -le 18 ]; then
+    export WINMAC_METAL_RT_POSITIONS_MB="${WINMAC_METAL_RT_POSITIONS_MB:-208}"
+  else
+    export WINMAC_METAL_RT_POSITIONS_MB="${WINMAC_METAL_RT_POSITIONS_MB:-512}"
+  fi
+fi
 # Includes 32 dead ray-chain compute skips when RAYS=0 (adapted from dartersfloss/hayt #197, GPL-3.0).
 export WINMAC_RAY_SKIP="${WINMAC_RAY_SKIP:-resolve,activate,shadow,chain}"
+# Restore console float limits only in temporal indirect-light caches (prevents half-NaN/Inf water fireflies under NATIVE_F16=1).
+export WINMAC_LIGHT_LIMITS="${WINMAC_LIGHT_LIMITS:-1}"
+# Spread targetless lamp-grid sorting passes across all GPU cores (ported from HybridMac, GPL-3.0).
+export WINMAC_M4_GRID_LAYERS="${WINMAC_M4_GRID_LAYERS:-16}"
 export WINMAC_KEYS="${WINMAC_KEYS:-menu:Enter}"
 export WINMAC_DISPATCH_CLAMPS="${WINMAC_DISPATCH_CLAMPS:-1}"
 export WINMAC_AMBIENT="${WINMAC_AMBIENT:-estimate}"

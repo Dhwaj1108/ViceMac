@@ -720,6 +720,20 @@ impl Metal {
         inputs: &[VertexInput],
         keep_bounds: bool,
     ) -> Result<RenderPipeline, String> {
+        self.render_pipeline_with_flags(first, fragment, targets, inputs, keep_bounds, false)
+    }
+
+    /// [`Self::render_pipeline_with`]; with `apart` (`bridge::APART`), the bridge enables vertex
+    /// amplification so targetless lamp-grid sorting draws can fan across layers (`WINMAC_M4_GRID_LAYERS`).
+    pub(crate) fn render_pipeline_with_flags(
+        &self,
+        first: Program<'_>,
+        fragment: Option<&[u8]>,
+        targets: &RenderTargets,
+        inputs: &[VertexInput],
+        keep_bounds: bool,
+        apart: bool,
+    ) -> Result<RenderPipeline, String> {
         let mut input = [VertexInput::default(); 16];
         for (to, from) in input.iter_mut().zip(inputs) {
             *to = *from;
@@ -731,7 +745,10 @@ impl Metal {
         };
         let mesh = kind == 2;
         let mut a = bridge::GraphicsArgs {
-            kind: kind | cached_kind() | if keep_bounds { bridge::KEEP_BOUNDS } else { 0 },
+            kind: kind
+                | cached_kind()
+                | if keep_bounds { bridge::KEEP_BOUNDS } else { 0 }
+                | if apart { bridge::APART } else { 0 },
             first: first.as_ptr() as u64,
             first_len: first.len() as u64,
             geometry: geometry.map_or(0, |g| g.as_ptr() as u64),

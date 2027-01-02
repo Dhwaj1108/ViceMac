@@ -168,3 +168,9 @@ https://github.com/TheHandsomeShr3k/HybridMac
 - apps/winmac/src/references.rs: WINMAC_REFERENCE_FIX double-free reference
   race guard for MacBook Air M5 / multi-threaded despawns (ported from
   HybridMac 2d1ebf8, bobaknabe, GPL-3.0-or-later).
+- tools/metal/bridge/lamp-grid.h, crates/winmac-gpu/src/metal/bridge.rs (APART),
+  crates/winmac-gpu/src/pipeline/metal.rs (lamp_grid_apart, outputs_layer_index),
+  tools/macos/metal-bridge.sh, and tools/metal/bridge/mtl4-cmd-submit.h:
+  WINMAC_M4_GRID_LAYERS vertex amplification spreading targetless lamp-grid
+  sorting draws across all GPU cores (ported and adapted from HybridMac
+  e0d8c245, bobaknabe, GPL-3.0-or-later).
