@@ -148,6 +148,14 @@ https://github.com/dartersfloss/hayt
   1472x828, 1600x900, and 1120x630 (adapted from hayt #200, f60be57).
 - tools/macos/vicemac-app/ViceMacApp.swift: GPU memory vs total system RAM
   clarity note (inspired by hayt #205, 7c9e6ed).
+- crates/winmac-gpu/src/ray_skip.rs (`WINMAC_RAY_SKIP=chain`): 32-shader dead
+  ray-chain compute skip list for `rays=0` with stand-in anchor protection and
+  indirect-counter-clear exclusions (adapted from hayt #197, 6dab74b, originally
+  from Animacustoms/ZverDVD, GPL-3.0-or-later).
+- tools/metal/bridge/heap-prune.h, tools/metal/bridge/release-batch.h, and
+  tools/macos/metal-bridge.sh: cached `WINMAC_METAL_MEMLOG` lookup and 500 ms
+  CAS time-gate on passive release-triggered heap pruning (adapted from hayt
+  #196, 65a2d6c).
 
 ----------------------------------------------------------------------
 TheHandsomeShr3k/HybridMac (GPL-3.0-or-later)

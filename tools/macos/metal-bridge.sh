@@ -3198,11 +3198,14 @@ static NTSTATUS release_handle(void *p)
             atomic_fetch_add_explicit(&tex_heap_free_gen, 1, memory_order_release);
         }
         if (from_heap) {
-            static _Atomic u64 heap_releases = 0;
+            // Time-gate passive release-triggered pruning (500 ms) so high-rate streaming
+            // releases do not repeatedly contend on tex/buf/as heap locks. The memory governor
+            // still calls prune_empty_tex_heaps() immediately whenever over budget.
             static _Atomic u64 last_prune_ns = 0;
-            u64 now = now_ns(), last = atomic_load(&last_prune_ns);
-            if ((atomic_fetch_add(&heap_releases, 1) & 255) == 255 || now - last > 1000000000ull) {
-                atomic_store(&last_prune_ns, now);
+            u64 now = now_ns(), last = atomic_load_explicit(&last_prune_ns, memory_order_relaxed);
+            if (now - last >= 500000000ull
+                && atomic_compare_exchange_strong_explicit(&last_prune_ns, &last, now,
+                                                           memory_order_relaxed, memory_order_relaxed)) {
                 prune_empty_tex_heaps();
             }
         }

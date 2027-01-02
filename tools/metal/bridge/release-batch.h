@@ -85,12 +85,14 @@ static NTSTATUS release_batch(void *p)
         atomic_fetch_add_explicit(&tex_heap_free_gen, 1, memory_order_release);
     }
     if (heap_count > 0) {
-        static _Atomic u64 batch_heap_releases = 0;
+        // Time-gate passive release-triggered pruning (500 ms) so high-rate streaming
+        // releases do not repeatedly contend on tex/buf/as heap locks. The memory governor
+        // still calls prune_empty_tex_heaps() immediately whenever over budget.
         static _Atomic u64 batch_last_prune_ns = 0;
-        u64 prev = atomic_fetch_add(&batch_heap_releases, heap_count);
-        u64 now = now_ns(), last = atomic_load(&batch_last_prune_ns);
-        if ((prev + heap_count) / 256 != prev / 256 || now - last > 1000000000ull) {
-            atomic_store(&batch_last_prune_ns, now);
+        u64 now = now_ns(), last = atomic_load_explicit(&batch_last_prune_ns, memory_order_relaxed);
+        if (now - last >= 500000000ull
+            && atomic_compare_exchange_strong_explicit(&batch_last_prune_ns, &last, now,
+                                                       memory_order_relaxed, memory_order_relaxed)) {
             @autoreleasepool {
                 prune_empty_tex_heaps();
             }

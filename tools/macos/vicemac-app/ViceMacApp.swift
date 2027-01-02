@@ -278,7 +278,7 @@ final class LauncherState: ObservableObject {
     let autoSetupLogPath: String = "\(NSHomeDirectory())/Library/Logs/ViceMac-setup.log"
 
     // In-app self-updater (GitHub Releases)
-    @Published var currentVersion: String = "0.1.31"
+    @Published var currentVersion: String = "0.1.32"
     @Published var showGuide: Bool = false
     @Published var saveBackupNote: String = ""
     @Published var controlsDevice: String = "keyboard"
@@ -2290,6 +2290,11 @@ final class LauncherState: ObservableObject {
                 statusLine = "Mods missing — click Install Official Kerosene first, or toggle Load Mods off"
                 return
             }
+        }
+        if isShaderPrepRunning || isCheckingGPU {
+            activeTab = "Shaders"
+            statusLine = "Wait for shader preparation to finish (or click Stop) before launching"
+            return
         }
         if !hasShadersRpf {
             statusLine = "Warning: shaders.rpf not found beside exe — verifying launch anyway"
